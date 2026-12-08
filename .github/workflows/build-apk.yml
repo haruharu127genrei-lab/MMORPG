@@ -29,13 +29,19 @@ jobs:
 
       - name: Configure Bubblewrap paths
         run: |
+          SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          if [ ! -e "$SDK_DIR/tools" ] && [ -d "$SDK_DIR/cmdline-tools/latest" ]; then
+            sudo ln -s "$SDK_DIR/cmdline-tools/latest" "$SDK_DIR/tools"
+          fi
           mkdir -p ~/.bubblewrap
           cat <<EOF > ~/.bubblewrap/config.json
           {
             "jdkPath": "$JAVA_HOME",
-            "androidSdkPath": "$ANDROID_HOME"
+            "androidSdkPath": "$SDK_DIR"
           }
           EOF
+          bubblewrap updateConfig --jdkPath="$JAVA_HOME" --androidSdkPath="$SDK_DIR"
+          yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
 
       - name: Generate temporary keystore (for testing)
         run: |
@@ -72,6 +78,34 @@ jobs:
           EOF
 
           node /tmp/icon-server.cjs &
+          ICON_SERVER_PID=$!
+          trap "kill $ICON_SERVER_PID 2>/dev/null || true" EXIT
+
+          for i in $(seq 1 20); do
+            if curl -sf http://127.0.0.1:8787/pwa-512x512.png > /dev/null; then
+              break
+            fi
+            sleep 0.5
+          done
+
+          cat <<'EOF' > /tmp/patch-twa-icons.cjs
+          const fs = require('fs');
+          const m = JSON.parse(fs.readFileSync('twa-manifest.json', 'utf8'));
+          m.iconUrl = 'http://127.0.0.1:8787/pwa-512x512.png';
+          m.maskableIconUrl = 'http://127.0.0.1:8787/pwa-maskable-512x512.png';
+          m.webManifestUrl = 'http://127.0.0.1:8787/manifest.json';
+          fs.writeFileSync('twa-manifest.json', JSON.stringify(m, null, 2));
+          EOF
+          node /tmp/patch-twa-icons.cjs
+
+          bubblewrap update --skipVersionUpgrade
+          bubblewrap build --skipPwaValidation
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: aetheria-apk
+          path: app-release-signed.apk
           ICON_SERVER_PID=$!
           trap "kill $ICON_SERVER_PID 2>/dev/null || true" EXIT
 
