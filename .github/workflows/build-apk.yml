@@ -1,87 +1,177 @@
-name: Build TWA APK
+name: Build Android APK
 
 on:
   workflow_dispatch:
+    inputs:
+      app_version:
+        description: 'Android app version (versionName)'
+        required: false
+        default: '1.0.0'
+      server_url:
+        description: 'Live app URL loaded inside the APK'
+        required: false
+        default: 'https://ais-pre-ysyvt5j5sh6qtehfho5gjw-72652953159.asia-southeast1.run.app'
   push:
     branches: [ main ]
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      APK_OUTPUT_NAME: aetheria-online.apk
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
-          node-version: '20'
+          node-version: '22'
+          cache: 'npm'
 
       - name: Setup Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Install Bubblewrap CLI
-        run: npm install -g @bubblewrap/cli
-
-      - name: Configure Android SDK and Bubblewrap
+      - name: Install dependencies and build web bundle
         run: |
-          SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          if [ ! -e "$SDK_DIR/tools" ] && [ -d "$SDK_DIR/cmdline-tools/latest" ]; then
-            sudo ln -s "$SDK_DIR/cmdline-tools/latest" "$SDK_DIR/tools"
-          fi
-          mkdir -p ~/.bubblewrap
-          printf '{"jdkPath":"%s","androidSdkPath":"%s"}\n' "$JAVA_HOME" "$SDK_DIR" > ~/.bubblewrap/config.json
-          yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          npm ci || npm install --no-audit --no-fund
+          npm run build
 
-      - name: Generate temporary keystore
-        run: |
-          keytool -genkey -v -keystore android.keystore -alias android \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -storepass androidpass -keypass androidpass \
-            -dname "CN=Aetheria, OU=Dev, O=Aetheria, L=Osaka, S=Osaka, C=JP"
-
-      - name: Generate Android project & Build APK
+      - name: Configure Capacitor & generate Android project
         env:
-          BUBBLEWRAP_KEYSTORE_PASSWORD: androidpass
-          BUBBLEWRAP_KEY_PASSWORD: androidpass
+          CAPACITOR_SERVER_URL: ${{ github.event.inputs.server_url || 'https://ais-pre-ysyvt5j5sh6qtehfho5gjw-72652953159.asia-southeast1.run.app' }}
         run: |
-          SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          node -e '
+            const fs = require("fs");
+            const cfg = JSON.parse(fs.readFileSync("capacitor.config.json", "utf8"));
+            const url = (process.env.CAPACITOR_SERVER_URL || "").trim();
+            if (url) {
+              cfg.server = { ...(cfg.server || {}), url, cleartext: false };
+            }
+            fs.writeFileSync("capacitor.config.json", JSON.stringify(cfg, null, 2) + "\n");
+          '
+          npm install --no-save --legacy-peer-deps @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+          rm -rf android
+          npx cap add android
+          npx cap sync android
+
+      - name: Configure Android manifest, version, and launcher icons
+        env:
+          APP_VERSION: ${{ github.event.inputs.app_version || '1.0.0' }}
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          node -e '
+            const fs = require("fs");
+
+            const manifestPath = "android/app/src/main/AndroidManifest.xml";
+            let manifest = fs.readFileSync(manifestPath, "utf8");
+            if (!manifest.includes("android:screenOrientation=")) {
+              manifest = manifest.replace(
+                /(<activity[^>]*android:name="[^"]*MainActivity"[^>]*)/,
+                "$1\n            android:screenOrientation=\"sensorLandscape\""
+              );
+            }
+            fs.writeFileSync(manifestPath, manifest);
+
+            const gradlePath = "android/app/build.gradle";
+            let gradle = fs.readFileSync(gradlePath, "utf8");
+            const buildNum = Number(process.env.BUILD_NUMBER) || 1;
+            const appVer = (process.env.APP_VERSION || "1.0.0").replace(/"/g, "");
+            gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${buildNum}`);
+            gradle = gradle.replace(/versionName\s+"[^"]*"/, `versionName "${appVer}"`);
+            fs.writeFileSync(gradlePath, gradle);
+          '
+
+          if [ -f public/pwa-512x512.png ]; then
+            for dir in android/app/src/main/res/mipmap-*; do
+              [ -d "$dir" ] || continue
+              for target in ic_launcher.png ic_launcher_round.png ic_launcher_foreground.png; do
+                if [ -f "$dir/$target" ]; then
+                  cp public/pwa-512x512.png "$dir/$target"
+                fi
+              done
+            done
+          fi
+
+      - name: Prepare Android SDK & signing keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          printf 'sdk.dir=%s\n' "$SDK_DIR" > android/local.properties
+
+          SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+            COMPILE_SDK=$(grep -oE 'compileSdkVersion[[:space:]]*=[[:space:]]*[0-9]+' android/variables.gradle | grep -oE '[0-9]+' | head -n 1 || true)
+            if [ -n "$COMPILE_SDK" ] && [ ! -d "$SDK_DIR/platforms/android-$COMPILE_SDK" ]; then
+              yes | "$SDKMANAGER" "platforms;android-$COMPILE_SDK" || true
+            fi
+          fi
+
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
+          else
+            keytool -genkeypair -v -keystore "$RUNNER_TEMP/release.keystore" -alias aetheria \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass aetheriapass -keypass aetheriapass \
+              -dname "CN=Aetheria Online, OU=Game, O=Aetheria, L=Osaka, S=Osaka, C=JP"
+          fi
+
+      - name: Build, align, and sign release APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           export ANDROID_HOME="$SDK_DIR"
           export ANDROID_SDK_ROOT="$SDK_DIR"
 
-          node -e "const h=require('http'),f=require('fs'),p=require('path'),m={'.png':'image/png','.json':'application/json'};h.createServer((q,s)=>{const fp=p.resolve('public',(q.url||'/').split('?')[0].replace(/^\/+/,''));if(!fp.startsWith(p.resolve('public'))||!f.existsSync(fp)){s.writeHead(404);return s.end();}s.writeHead(200,{'Content-Type':m[p.extname(fp)]||'application/octet-stream'});f.createReadStream(fp).pipe(s);}).listen(8787,'127.0.0.1');" &
-          ICON_PID=$!
-          trap "kill $ICON_PID 2>/dev/null || true" EXIT
-          for i in $(seq 1 20); do curl -sf http://127.0.0.1:8787/pwa-512x512.png >/dev/null && break; sleep 0.5; done
-
-          node -e "const f=require('fs'),m=JSON.parse(f.readFileSync('twa-manifest.json','utf8'));Object.assign(m,{iconUrl:'http://127.0.0.1:8787/pwa-512x512.png',maskableIconUrl:'http://127.0.0.1:8787/pwa-maskable-512x512.png',webManifestUrl:'http://127.0.0.1:8787/manifest.json',navigationColorDark:m.navigationColorDark||'#0a1024',navigationDividerColor:m.navigationDividerColor||'#0c142e',navigationDividerColorDark:m.navigationDividerColorDark||'#0c142e',splashScreenFadeOutDuration:m.splashScreenFadeOutDuration??300,enableNotifications:m.enableNotifications??false,features:m.features||{},alphaDependencies:m.alphaDependencies||{enabled:false},enableSiteSettingsShortcut:m.enableSiteSettingsShortcut??true,isChromeOSOnly:m.isChromeOSOnly??false,isMetaQuest:m.isMetaQuest??false,shortcuts:m.shortcuts||[],fingerprints:m.fingerprints||[],generatorApp:m.generatorApp||'bubblewrap-cli'});f.writeFileSync('twa-manifest.json',JSON.stringify(m,null,2));"
-
-          bubblewrap update --skipVersionUpgrade
+          cd android
           chmod +x ./gradlew
-          printf 'sdk.dir=%s\n' "$SDK_DIR" > local.properties
+          ./gradlew assembleRelease --no-daemon --stacktrace
+          cd ..
 
-          COMPILE_SDK=$(grep -oE 'compileSdk(Version)?[[:space:]]+[0-9]+' app/build.gradle | grep -oE '[0-9]+' | head -n 1 || true)
-          if [ -n "$COMPILE_SDK" ] && [ ! -d "$SDK_DIR/platforms/android-$COMPILE_SDK" ]; then
-            yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" "platforms;android-$COMPILE_SDK" "build-tools;${COMPILE_SDK}.0.0" || true
-          fi
-
-          ./gradlew assembleRelease --stacktrace
+          mkdir -p build/apk-output
           BT_DIR=$(ls -d "$SDK_DIR"/build-tools/* | sort -V | tail -n 1)
-          UNSIGNED_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
+          UNSIGNED_APK="android/app/build/outputs/apk/release/app-release-unsigned.apk"
           if [ ! -f "$UNSIGNED_APK" ]; then
-            UNSIGNED_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+            UNSIGNED_APK=$(find android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
           fi
-          "$BT_DIR/zipalign" -f -p 4 "$UNSIGNED_APK" app-release-aligned.apk
-          "$BT_DIR/apksigner" sign --ks android.keystore --ks-key-alias android \
-            --ks-pass pass:androidpass --key-pass pass:androidpass \
-            --out app-release-signed.apk app-release-aligned.apk
+
+          if [ -z "$UNSIGNED_APK" ] || [ ! -f "$UNSIGNED_APK" ]; then
+            echo "Release APK not found after Gradle build" >&2
+            exit 1
+          fi
+
+          KS_PASS="${ANDROID_KEYSTORE_PASSWORD:-aetheriapass}"
+          KEY_ALIAS="${ANDROID_KEY_ALIAS:-aetheria}"
+          KEY_PASS="${ANDROID_KEY_PASSWORD:-$KS_PASS}"
+
+          "$BT_DIR/zipalign" -f -p 4 "$UNSIGNED_APK" "$RUNNER_TEMP/app-release-aligned.apk"
+          "$BT_DIR/apksigner" sign \
+            --ks "$RUNNER_TEMP/release.keystore" \
+            --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass "pass:$KS_PASS" \
+            --key-pass "pass:$KEY_PASS" \
+            --out "build/apk-output/$APK_OUTPUT_NAME" \
+            "$RUNNER_TEMP/app-release-aligned.apk"
+
+          "$BT_DIR/apksigner" verify "build/apk-output/$APK_OUTPUT_NAME"
+          ls -lh "build/apk-output/$APK_OUTPUT_NAME"
 
       - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: aetheria-apk
-          path: app-release-signed.apk
+          path: build/apk-output/aetheria-online.apk
+          retention-days: 30

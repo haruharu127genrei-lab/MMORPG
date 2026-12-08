@@ -1,0 +1,23 @@
+{
+  "appId": "app.aetheriaonline.mmorpg",
+  "appName": "Aetheria Online",
+  "webDir": "dist",
+  "backgroundColor": "#0a1024",
+  "server": {
+    "url": "https://ais-pre-ysyvt5j5sh6qtehfho5gjw-72652953159.asia-southeast1.run.app",
+    "cleartext": false,
+    "iosScheme": "aetheria",
+    "androidScheme": "https"
+  },
+  "ios": {
+    "contentInset": "never",
+    "allowsLinkPreview": false,
+    "scrollEnabled": false,
+    "backgroundColor": "#0a1024",
+    "preferredContentMode": "mobile"
+  },
+  "android": {
+    "backgroundColor": "#0a1024",
+    "allowMixedContent": false
+  }
+}

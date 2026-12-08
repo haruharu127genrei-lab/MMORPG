@@ -11,6 +11,10 @@ on:
         description: 'Export method when signing secrets exist (ad-hoc, app-store, development)'
         required: false
         default: 'ad-hoc'
+      server_url:
+        description: 'Live app URL loaded inside the IPA'
+        required: false
+        default: 'https://ais-pre-ysyvt5j5sh6qtehfho5gjw-72652953159.asia-southeast1.run.app'
   push:
     tags:
       - 'v*'
@@ -28,24 +32,41 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: '22'
           cache: 'npm'
 
       - name: Install dependencies and build web bundle
         run: |
-          npm ci
+          npm ci || npm install --no-audit --no-fund
           npm run build
 
       - name: Install Capacitor CLI and iOS platform
+        env:
+          CAPACITOR_SERVER_URL: ${{ github.event.inputs.server_url || 'https://ais-pre-ysyvt5j5sh6qtehfho5gjw-72652953159.asia-southeast1.run.app' }}
         run: |
-          npm install --no-save @capacitor/core@6 @capacitor/cli@6 @capacitor/ios@6
-          rm -rf ios/App
+          node -e '
+            const fs = require("fs");
+            const cfg = JSON.parse(fs.readFileSync("capacitor.config.json", "utf8"));
+            const url = (process.env.CAPACITOR_SERVER_URL || "").trim();
+            if (url) {
+              cfg.server = { ...(cfg.server || {}), url, cleartext: false };
+            }
+            fs.writeFileSync("capacitor.config.json", JSON.stringify(cfg, null, 2) + "\n");
+          '
+          npm install --no-save --legacy-peer-deps @capacitor/core@6 @capacitor/cli@6 @capacitor/ios@6
+          if [ -f ios/ExportOptions.plist ]; then
+            cp ios/ExportOptions.plist "$RUNNER_TEMP/ExportOptions.base.plist"
+          fi
+          rm -rf ios
           npx cap add ios
+          if [ -f "$RUNNER_TEMP/ExportOptions.base.plist" ]; then
+            cp "$RUNNER_TEMP/ExportOptions.base.plist" ios/ExportOptions.plist
+          fi
           npx cap sync ios
 
       - name: Configure iOS Info.plist (Landscape Fullscreen) & AppIcon
@@ -158,7 +179,7 @@ jobs:
           ls -lh "build/ipa-output/$IPA_OUTPUT_NAME"
 
       - name: Upload iOS IPA artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: aetheria-ios-ipa
           path: build/ipa-output/aetheria-online.ipa
