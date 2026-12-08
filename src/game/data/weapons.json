@@ -1,0 +1,104 @@
+{
+  "initialWeapon": {
+    "baseName": "聖騎士の輝剣",
+    "rarity": "E",
+    "lv": 0,
+    "obtainedFrom": "初期装備"
+  },
+  "baseNames": [
+    "聖騎士の輝剣",
+    "冒険者の鋼鉄短剣",
+    "白銀の騎士長剣",
+    "旅人のオーク戦斧",
+    "桜花一閃の妖刀",
+    "疾風の双短剣",
+    "白銀のハルバード",
+    "聖堂の破邪戦槌",
+    "蒼氷の竜騎槍",
+    "月影の黒鉄太刀",
+    "星詠みの大賢者杖",
+    "蒼穹の星弓アルテミス",
+    "紅蓮のバーサーカーアックス",
+    "影縫いの暗殺双刃",
+    "獄炎竜断ちの大剣",
+    "深淵の黒曜聖剣",
+    "星槍グングニル",
+    "天叢雲の星刀",
+    "星辰の聖剣アストラル",
+    "創世神話の神剣エセリア"
+  ],
+  "slotMultipliers": {
+    "atkMult": 1.25,
+    "critMult": 1.0,
+    "hpMult": 0.5,
+    "mpMult": 0.5
+  },
+  "auraTiers": [
+    {
+      "minLv": 100,
+      "name": "星界創世・極",
+      "colorHex": "0xfde047",
+      "opacity": 1.0
+    },
+    {
+      "minLv": 80,
+      "name": "終焉神域",
+      "colorHex": "0xfb7185",
+      "opacity": 1.0
+    },
+    {
+      "minLv": 60,
+      "name": "創世神話",
+      "colorHex": "0xf43f5e",
+      "opacity": 0.98
+    },
+    {
+      "minLv": 40,
+      "name": "深淵神域",
+      "colorHex": "0xe879f9",
+      "opacity": 0.96
+    },
+    {
+      "minLv": 25,
+      "name": "蒼穹星辰",
+      "colorHex": "0x22d3ee",
+      "opacity": 0.92
+    },
+    {
+      "minLv": 15,
+      "name": "白銀聖光",
+      "colorHex": "0xf8fafc",
+      "opacity": 0.88
+    },
+    {
+      "minLv": 10,
+      "name": "黄金神話",
+      "colorHex": "0xfacc15",
+      "opacity": 0.85
+    },
+    {
+      "minLv": 7,
+      "name": "紫電",
+      "colorHex": "0xa855f7",
+      "opacity": 0.68
+    },
+    {
+      "minLv": 5,
+      "name": "蒼光",
+      "colorHex": "0x3b82f6",
+      "opacity": 0.52
+    },
+    {
+      "minLv": 3,
+      "name": "翠緑",
+      "colorHex": "0x22c55e",
+      "opacity": 0.42
+    },
+    {
+      "minLv": 0,
+      "name": "なし",
+      "colorHex": "0x94a3b8",
+      "opacity": 0.0
+    }
+  ]
+}

@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <radialGradient id="astralBg" cx="50%" cy="46%" r="68%">
+      <stop offset="0%" stop-color="#1a2c5b" />
+      <stop offset="48%" stop-color="#0f1836" />
+      <stop offset="100%" stop-color="#0a1024" />
+    </radialGradient>
+    <radialGradient id="haloGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.28" />
+      <stop offset="60%" stop-color="#f59e0b" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#0a1024" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="goldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fef3c7" />
+      <stop offset="45%" stop-color="#f59e0b" />
+      <stop offset="100%" stop-color="#b45309" />
+    </linearGradient>
+    <linearGradient id="skyGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#bae6fd" />
+      <stop offset="55%" stop-color="#38bdf8" />
+      <stop offset="100%" stop-color="#0369a1" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="108" fill="url(#astralBg)" />
+  <circle cx="256" cy="256" r="228" fill="url(#haloGlow)" />
+  <circle
+    cx="256"
+    cy="256"
+    r="204"
+    fill="none"
+    stroke="#f59e0b"
+    stroke-opacity="0.24"
+    stroke-width="3"
+  />
+  <circle
+    cx="256"
+    cy="256"
+    r="188"
+    fill="none"
+    stroke="#38bdf8"
+    stroke-opacity="0.22"
+    stroke-width="2"
+    stroke-dasharray="10 14"
+  />
+  <polygon
+    points="256,62 424,159 424,353 256,450 88,353 88,159"
+    fill="#0c1530"
+    stroke="url(#goldGrad)"
+    stroke-width="16"
+    stroke-linejoin="round"
+  />
+  <polygon
+    points="256,102 389,179 389,333 256,410 123,333 123,179"
+    fill="#132044"
+    stroke="url(#skyGrad)"
+    stroke-width="8"
+    stroke-linejoin="round"
+  />
+  <path
+    d="M256 126 L288 224 L386 256 L288 288 L256 386 L224 288 L126 256 L224 224 Z"
+    fill="url(#goldGrad)"
+  />
+  <circle cx="256" cy="256" r="32" fill="#e0f2fe" />
+  <circle cx="256" cy="256" r="15" fill="#0284c7" />
+</svg>

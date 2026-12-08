@@ -1,0 +1,562 @@
+{
+  "catalog": [
+    {
+      "archetype": "goblin",
+      "name": "シャドウゴブリン (強襲型)",
+      "category": "field",
+      "rank": "一般",
+      "habitat": "サンクチュアリ平原・外縁部",
+      "baseHp": 140,
+      "weakness": "範囲斬撃・通常攻撃コンボ",
+      "weaknessElements": ["holy", "fire"],
+      "effectiveAttackTypes": ["slash"],
+      "partBreakTargets": [
+        {
+          "partName": "闇の魔角（体幹急所）",
+          "condition": "連撃・体幹ブレイク",
+          "effectiveType": "slash",
+          "effect": "群れの連携を分断しダウン奪取"
+        }
+      ],
+      "summary": "闇の魔素を纏い群れで襲い掛かる平原の斥候魔物。素早い接近戦を仕掛ける。",
+      "tactics": "距離16m以内で接近を開始。範囲スキル（聖剣斬り・神聖裁き）で複数を同時に制圧すると効率的。",
+      "drops": "350 G · 精錬魔石 ×1 · E〜S装備"
+    },
+    {
+      "archetype": "mage",
+      "name": "アストラル・メイジ (遠隔型)",
+      "category": "field",
+      "rank": "精鋭",
+      "habitat": "サンクチュアリ平原・星脈地帯",
+      "baseHp": 160,
+      "weakness": "ダッシュ接近・神速百裂斬",
+      "weaknessElements": ["lightning", "wind"],
+      "effectiveAttackTypes": ["pierce", "slash"],
+      "partBreakTargets": [
+        {
+          "partName": "星詠みの魔導オーブ（体幹急所）",
+          "condition": "詠唱中の急襲・体幹ブレイク",
+          "effectiveType": "pierce",
+          "effect": "魔弾詠唱を強制中断し被ダメ1.5倍"
+        }
+      ],
+      "summary": "星辰の魔力を操る流浪の術師。常に中距離を保ちながら魔法攻撃を詠唱する。",
+      "tactics": "6〜11mの間合いを維持して旋回する。Shiftダッシュや騎乗マウントで懐へ飛び込み体幹を崩せ。",
+      "drops": "350 G · 精錬魔石 ×1 · 装備ドロップ"
+    },
+    {
+      "archetype": "golem",
+      "name": "アイアン・ゴーレム (重装突撃)",
+      "category": "field",
+      "rank": "強敵",
+      "habitat": "サンクチュアリ平原・古遺跡周辺",
+      "baseHp": 280,
+      "weakness": "絶対零度（体幹ブレイク）・聖光十字断",
+      "weaknessElements": ["ice", "lightning"],
+      "effectiveAttackTypes": ["impact", "magic"],
+      "partBreakTargets": [
+        {
+          "partName": "古代動力コア装甲（体幹急所）",
+          "condition": "重撃・氷結魔導で装甲破壊",
+          "effectiveType": "impact",
+          "effect": "重装甲を粉砕し体幹ブレイク時間を延長"
+        }
+      ],
+      "summary": "古代文明が遺した重装甲の守護機兵。高い耐久力と強烈な重撃を誇る。",
+      "tactics": "赤い予兆リング展開後に高威力の打撃を放つ。絶対零度で体幹を削りブレイク中の1.5倍ダメージを狙え。",
+      "drops": "350 G · 精錬魔石 ×1 · 高確率装備"
+    },
+    {
+      "archetype": "labyrinth_guardian",
+      "name": "地下迷宮の深淵守護者 (B1F〜B30F)",
+      "category": "dungeon",
+      "rank": "精鋭",
+      "habitat": "深淵の地下迷宮（B1F〜B30F・別画面専用領域）",
+      "baseHp": 420,
+      "weakness": "部位/体幹ブレイク・パーティ連携",
+      "weaknessElements": ["holy", "astral"],
+      "effectiveAttackTypes": ["impact", "coop"],
+      "partBreakTargets": [
+        {
+          "partName": "深淵の守護角",
+          "condition": "HP 70%以下で部位破壊",
+          "effectiveType": "impact",
+          "effect": "守護者の攻撃力を弱体化し魔石追加ドロップ"
+        },
+        {
+          "partName": "深淵結界翼",
+          "condition": "HP 35%以下で部位破壊",
+          "effectiveType": "slash",
+          "effect": "移動速度を低下させ追撃チャンス拡大"
+        }
+      ],
+      "summary": "全30階層の地下迷宮を警護する深淵の魔物群。各階層に小ボス・宝箱・迷いの村人が配置されている。",
+      "tactics": "迷路構造の回廊を進み、宝箱や迷いの村人を探しつつ小ボス・守護者を撃破して北奥の階段から次層へ進め。",
+      "drops": "560〜36,000 G · 精錬魔石 · 装備結晶 · 充実度pt"
+    },
+    {
+      "archetype": "infinite_boss",
+      "name": "無限迷宮の境界覇者 (第1層〜∞)",
+      "category": "dungeon",
+      "rank": "強敵",
+      "habitat": "無限階層ボスラッシュ（X:0, Z:-135・鉄柵結界内）",
+      "baseHp": 1850,
+      "weakness": "星辰絶界ノヴァ・破邪の轟雷爆弾",
+      "weaknessElements": ["astral", "lightning"],
+      "effectiveAttackTypes": ["magic", "impact"],
+      "partBreakTargets": [
+        {
+          "partName": "虚空覇者の双角",
+          "condition": "HP 70%以下で部位破壊",
+          "effectiveType": "impact",
+          "effect": "大技威力を軽減し10F以降の回避挙動を抑制"
+        },
+        {
+          "partName": "境界翼（召喚障壁）",
+          "condition": "HP 35%以下で部位破壊",
+          "effectiveType": "magic",
+          "effect": "機動力を奪い30F以降の配下召喚を妨害"
+        }
+      ],
+      "summary": "鉄柵と封印結界に隔離された無限アリーナに君臨する階層守護ボス。第10層以降は攻撃回避、第30層以降は配下召喚ギミックを発動する。",
+      "tactics": "ボタン転移でのみ突入可能。体幹ブレイク中は回避や召喚を封じられるため、ブレイクを狙って一気に畳みかけよう。",
+      "drops": "階層スケーリング大量Gold · 精錬魔石 · 高ランク装備"
+    },
+    {
+      "archetype": "boss",
+      "name": "【ワールドボス】獄炎竜イグニス",
+      "category": "boss",
+      "rank": "神話級ボス",
+      "habitat": "サンクチュアリ北方・古龍祭壇（X:0, Z:-36）",
+      "baseHp": 1500,
+      "weakness": "部位破壊（黄金の双角 / 獄炎の翼）",
+      "weaknessElements": ["ice", "astral"],
+      "effectiveAttackTypes": ["impact", "slash"],
+      "partBreakTargets": [
+        {
+          "partName": "黄金の双角",
+          "condition": "HP 70%以下で部位破壊",
+          "effectiveType": "impact",
+          "effect": "業火ブレス威力を大幅低下 & 精錬魔石ボーナス"
+        },
+        {
+          "partName": "獄炎の翼",
+          "condition": "HP 35%以下で部位破壊",
+          "effectiveType": "slash",
+          "effect": "古龍の移動速度を激減させ近接連撃が安定"
+        }
+      ],
+      "summary": "紅蓮の業火と黄金の双角を携える伝説の古龍。サンクチュアリ全土を震わせる災厄。",
+      "tactics": "HP70%以下で『黄金の双角』、HP35%以下で『獄炎の翼』を部位破壊可能。攻撃力と機動力を大幅に削げる。",
+      "drops": "5,000 G · 精錬魔石 ×5 · 装備結晶 ×3 · 部位破壊ボーナス"
+    },
+    {
+      "archetype": "raid_boss",
+      "name": "【レイドボス】星蝕の魔神龍アビス・バハムート",
+      "category": "boss",
+      "rank": "極限レイド",
+      "habitat": "星蝕のレイド祭壇（X:92, Z:-72 / レイド召喚ボタン）",
+      "baseHp": 6200,
+      "weakness": "パーティ共闘連携（+35%特効）・双角/虚空翼の部位破壊",
+      "weaknessElements": ["holy", "astral"],
+      "effectiveAttackTypes": ["coop", "impact", "magic"],
+      "partBreakTargets": [
+        {
+          "partName": "星蝕の魔角",
+          "condition": "HP 70%以下で部位破壊",
+          "effectiveType": "impact",
+          "effect": "星蝕メテオの被ダメ軽減 & レイド報酬追加"
+        },
+        {
+          "partName": "虚空の星翼",
+          "condition": "HP 35%以下で部位破壊",
+          "effectiveType": "coop",
+          "effect": "第2形態『星蝕覚醒』の機動を大幅に鈍化"
+        }
+      ],
+      "summary": "星々の光を喰らう紫黒の魔神龍。パーティ仲間との総力戦を前提とした最上位レイドボス。",
+      "tactics": "HP50%以下で第2形態『星蝕覚醒』へ移行し攻撃範囲が拡大。パーティメンバーを招集して連携攻撃と部位破壊を叩き込め！",
+      "drops": "18,000 G · 精錬魔石 ×12 · 装備結晶 ×15 · ギルド勲章 ×3 · 高ランク装備"
+    },
+    {
+      "archetype": "frost_wolf",
+      "name": "フロストウルフ (白銀の氷狼)",
+      "category": "field",
+      "rank": "一般",
+      "habitat": "白銀の雪原バイオーム（南東）",
+      "baseHp": 210,
+      "weakness": "炎系スキル・連続斬撃",
+      "weaknessElements": ["fire", "lightning"],
+      "effectiveAttackTypes": ["slash"],
+      "partBreakTargets": [
+        {
+          "partName": "白銀の脚部（体幹急所）",
+          "condition": "突進回避後の斬撃連打",
+          "effectiveType": "slash",
+          "effect": "高速移動を止め一気に仕留められる"
+        }
+      ],
+      "summary": "凍てつく雪原を疾走する白銀の氷狼。素早い踏み込みで獲物を追い詰める。",
+      "tactics": "移動速度が高いためダッシュで距離を取りつつ範囲スキルで迎え撃とう。",
+      "drops": "480 G · 氷狼の蒼牙 · 稀に装備ドロップ"
+    },
+    {
+      "archetype": "magma_golem",
+      "name": "マグマゴーレム (溶岩巨兵)",
+      "category": "field",
+      "rank": "強敵",
+      "habitat": "灼熱の火山荒野バイオーム（南西）",
+      "baseHp": 390,
+      "weakness": "絶対零度・体幹ブレイク",
+      "weaknessElements": ["ice", "astral"],
+      "effectiveAttackTypes": ["magic", "impact"],
+      "partBreakTargets": [
+        {
+          "partName": "黒曜石の溶岩核（体幹急所）",
+          "condition": "氷結魔導で外殻を冷却破砕",
+          "effectiveType": "magic",
+          "effect": "超高熱外殻を砕き体幹ブレイク誘発"
+        }
+      ],
+      "summary": "黒曜石の装甲内部に灼熱の溶岩核を宿す火山巨兵。重い一撃を繰り出す。",
+      "tactics": "攻撃予兆が長めなのでリング外へ退避してから反撃を叩き込もう。",
+      "drops": "640 G · 溶岩のマグマ核 · 稀に装備ドロップ"
+    },
+    {
+      "archetype": "sakura_kitsune",
+      "name": "桜霊キツネ (九尾の桜妖狐)",
+      "category": "field",
+      "rank": "精鋭",
+      "habitat": "桜花と翡翠の霊林バイオーム（東部）",
+      "baseHp": 250,
+      "weakness": "ダッシュ接近・聖光十字断",
+      "weaknessElements": ["fire", "holy"],
+      "effectiveAttackTypes": ["pierce", "slash"],
+      "partBreakTargets": [
+        {
+          "partName": "桜光の霊尾（体幹急所）",
+          "condition": "接近連撃で霊力集中を阻害",
+          "effectiveType": "pierce",
+          "effect": "弾幕展開を中断させダウン状態へ"
+        }
+      ],
+      "summary": "桜吹雪の霊力を纏う神秘的な妖狐。中距離から桜光の弾幕を放つ。",
+      "tactics": "遠距離から間合いを保って旋回する。機動力のあるスキルで懐へ潜り込め。",
+      "drops": "540 G · 桜狐の霊尾 · 稀に装備ドロップ"
+    },
+    {
+      "archetype": "crystal_wyrm",
+      "name": "クリスタルワーム (氷晶の幼竜)",
+      "category": "dungeon",
+      "rank": "強敵",
+      "habitat": "氷晶の第二迷宮・白銀雪原外縁",
+      "baseHp": 340,
+      "weakness": "星辰絶界ノヴァ・破邪の轟雷爆弾",
+      "weaknessElements": ["fire", "lightning"],
+      "effectiveAttackTypes": ["impact", "magic"],
+      "partBreakTargets": [
+        {
+          "partName": "氷晶の背鱗（体幹急所）",
+          "condition": "雷撃・打撃衝撃で結晶破砕",
+          "effectiveType": "impact",
+          "effect": "冷気ブレスの出力を低下させ大ダウン"
+        }
+      ],
+      "summary": "透き通る氷晶の鱗を持つ幼竜。冷気ブレスで周囲を凍結させる。",
+      "tactics": "氷晶の第二迷宮でも出現。体幹を崩して大ダメージを狙おう。",
+      "drops": "620 G · 氷晶竜の鱗片 · 稀に装備ドロップ"
+    },
+    {
+      "archetype": "snow_yeti",
+      "name": "アバランチ・イエティ (雪山の巨獣)",
+      "category": "field",
+      "rank": "強敵",
+      "habitat": "白銀の雪原バイオーム・深雪帯",
+      "baseHp": 440,
+      "weakness": "集中連撃・体幹ブレイク",
+      "weaknessElements": ["fire", "holy"],
+      "effectiveAttackTypes": ["slash", "impact"],
+      "partBreakTargets": [
+        {
+          "partName": "剛腕の氷結毛皮（体幹急所）",
+          "condition": "叩きつけ後の背後連撃",
+          "effectiveType": "slash",
+          "effect": "雪崩強打の連発を封じ体幹を崩壊"
+        }
+      ],
+      "summary": "雪崩のような剛腕を振るう雪山の巨獣。高いHPと豪快な叩きつけを誇る。",
+      "tactics": "強打の予兆を見極めて側面へ回避し、背後に回って連撃を決めよう。",
+      "drops": "700 G · 雪巨獣の剛毛 · 稀に装備ドロップ"
+    },
+    {
+      "archetype": "skeleton_swordsman",
+      "name": "骸骨剣士 [ボーンブレード]",
+      "category": "field",
+      "rank": "一般",
+      "habitat": "サンクチュアリ外縁・桜霊林・第二迷宮",
+      "baseHp": 220,
+      "weakness": "聖光斬撃・範囲攻撃",
+      "weaknessElements": ["holy", "fire"],
+      "effectiveAttackTypes": ["impact", "slash"],
+      "partBreakTargets": [
+        {
+          "partName": "古骨の大剣腕（体幹急所）",
+          "condition": "ジャスト回避カウンター・衝撃打撃",
+          "effectiveType": "impact",
+          "effect": "踏み込み斬りの姿勢を弾き飛ばす"
+        }
+      ],
+      "summary": "古戦場の大剣を携えた不死の剣士。鋭い斬撃コンボで迫る武器持ち魔物。",
+      "tactics": "踏み込み斬りのリーチが長い。攻撃後の隙を突いて押し切ろう。",
+      "drops": "500 G · 魔物の鍛造武具片 · 稀に装備ドロップ"
+    },
+    {
+      "archetype": "goblin_axeman",
+      "name": "ゴブリン斧戦士 [バトルアックス]",
+      "category": "field",
+      "rank": "精鋭",
+      "habitat": "サンクチュアリ平原・荒野境界",
+      "baseHp": 260,
+      "weakness": "連続コンボ・カウンター",
+      "weaknessElements": ["wind", "holy"],
+      "effectiveAttackTypes": ["pierce", "slash"],
+      "partBreakTargets": [
+        {
+          "partName": "大振りの戦斧グリップ（体幹急所）",
+          "condition": "振り下ろし後の硬直へ刺突",
+          "effectiveType": "pierce",
+          "effect": "高火力斧撃の体勢を崩し大ダメージ"
+        }
+      ],
+      "summary": "両刃の戦斧を振るう精鋭ゴブリン戦士。通常のゴブリンより遥かに高火力。",
+      "tactics": "大振りの斧攻撃に合わせて距離を取り、硬直中に一気に仕留めよう。",
+      "drops": "520 G · 魔物の鍛造武具片 · 稀に装備ドロップ"
+    },
+    {
+      "archetype": "orc_halberdier",
+      "name": "オーク槍兵 [鋼鉄ハルバード]",
+      "category": "field",
+      "rank": "強敵",
+      "habitat": "灼熱の火山荒野・深淵前線",
+      "baseHp": 360,
+      "weakness": "側面回り込み・体幹ブレイク",
+      "weaknessElements": ["lightning", "ice"],
+      "effectiveAttackTypes": ["impact", "pierce"],
+      "partBreakTargets": [
+        {
+          "partName": "鋼鉄の重装肩鎧（体幹急所）",
+          "condition": "懐への回り込み衝撃連打",
+          "effectiveType": "impact",
+          "effect": "長槍の薙ぎ払い範囲を無効化しブレイク"
+        }
+      ],
+      "summary": "長大な鋼鉄ハルバードを操る重装オーク槍兵。広範囲の薙ぎ払いを得意とする。",
+      "tactics": "槍の間合いが広いので一気に懐へ飛び込んで攻撃を中断させよう。",
+      "drops": "640 G · 魔物の鍛造武具片 · 稀に装備ドロップ"
+    },
+    {
+      "archetype": "dark_mage_staff",
+      "name": "暗黒魔導士 [紅蓮の魔導杖]",
+      "category": "field",
+      "rank": "精鋭",
+      "habitat": "灼熱の火山荒野・第二迷宮",
+      "baseHp": 270,
+      "weakness": "高速接近・神速百裂斬",
+      "weaknessElements": ["holy", "ice"],
+      "effectiveAttackTypes": ["pierce", "slash"],
+      "partBreakTargets": [
+        {
+          "partName": "紅蓮の魔導杖コア（体幹急所）",
+          "condition": "詠唱中の高速連撃",
+          "effectiveType": "pierce",
+          "effect": "闇魔弾の詠唱を破砕し長時間の隙を生む"
+        }
+      ],
+      "summary": "紅蓮の魔石が輝く魔導杖を掲げる闇の術師。強力な遠距離魔弾を放つ。",
+      "tactics": "詠唱中に懐へ飛び込み、一気に体幹を崩して無力化しよう。",
+      "drops": "580 G · 魔物の鍛造武具片 · 稀に装備ドロップ"
+    },
+    {
+      "archetype": "frost_knight_lance",
+      "name": "氷騎士ランサー [氷晶ランス]",
+      "category": "dungeon",
+      "rank": "強敵",
+      "habitat": "白銀の雪原・氷晶の第二迷宮",
+      "baseHp": 410,
+      "weakness": "体幹ブレイク・高火力奥義",
+      "weaknessElements": ["fire", "lightning"],
+      "effectiveAttackTypes": ["impact", "magic"],
+      "partBreakTargets": [
+        {
+          "partName": "氷晶騎兵シールド（体幹急所）",
+          "condition": "突進回避後の衝撃・星辰奥義",
+          "effectiveType": "impact",
+          "effect": "銀鎧のガードを粉砕し被ダメ1.5倍"
+        }
+      ],
+      "summary": "透き通る氷晶の騎兵槍を携えた銀鎧の騎士。突進槍撃の威力は凄まじい。",
+      "tactics": "正面からの突撃を避け、ブレイク状態にして大ダメージを与えよう。",
+      "drops": "720 G · 魔物の鍛造武具片 · 稀に装備ドロップ"
+    },
+    {
+      "archetype": "santa_boss",
+      "name": "【クリスマスボス】聖夜の覇王サンタクロース",
+      "category": "boss",
+      "rank": "神話級ボス",
+      "habitat": "クリスマスツリー広場（X:12, Z:14 / クリスマスイベントから召喚）",
+      "baseHp": 4200,
+      "weakness": "聖夜連撃・体幹ブレイク・パーティ共闘",
+      "weaknessElements": ["fire", "astral"],
+      "effectiveAttackTypes": ["slash", "coop"],
+      "partBreakTargets": [
+        {
+          "partName": "聖夜の赤い帽子",
+          "condition": "HP 70%以下で部位破壊",
+          "effectiveType": "pierce",
+          "effect": "プレゼント爆弾の攻撃力を弱体化 & 追加報酬"
+        },
+        {
+          "partName": "巨大プレゼント袋",
+          "condition": "HP 35%以下で部位破壊",
+          "effectiveType": "slash",
+          "effect": "移動速度を大幅低下 & 精錬魔石ボーナス"
+        }
+      ],
+      "summary": "巨大なキャンディケイン戦槌と溢れんばかりのプレゼント袋を背負った聖夜のイベントボス！豪快なプレゼント爆弾と吹雪の連撃で挑んでくる。",
+      "tactics": "赤い予兆リングのプレゼント爆撃を回避しつつ体幹を削り、ブレイク中に全スキルを解放して豪華な聖夜報酬を勝ち取ろう！",
+      "drops": "12,000 G · 精錬魔石 ×8 · カジノコイン ×250 · 聖夜のプレゼント袋 · 高ランク装備"
+    },
+    {
+      "archetype": "namahage_boss",
+      "name": "【1月限定ボス】荒ぶる来訪神・大鬼なまはげ",
+      "category": "boss",
+      "rank": "神話級ボス",
+      "habitat": "新春・なまはげ祭壇（X:-24, Z:24 / 1月1日〜1月31日の1か月限定イベント）",
+      "baseHp": 5200,
+      "weakness": "体幹ブレイク・鬼面破壊・パーティ連携",
+      "weaknessElements": ["holy", "lightning"],
+      "effectiveAttackTypes": ["impact", "slash", "coop"],
+      "partBreakTargets": [
+        {
+          "partName": "赤鬼の角付き鬼面",
+          "condition": "HP 70%以下で部位破壊",
+          "effectiveType": "impact",
+          "effect": "大出刃包丁の攻撃力を弱体化 & 新春報酬追加"
+        },
+        {
+          "partName": "藁簑・ケデ纏い",
+          "condition": "HP 35%以下で部位破壊",
+          "effectiveType": "slash",
+          "effect": "来訪神の機動力を大幅低下 & 魔石ボーナス"
+        }
+      ],
+      "summary": "「泣く子はいねがー！」の咆哮とともに1月限定で降臨する巨大な来訪神ボス。藁簑（ケデ）を纏い、巨大な出刃包丁と手桶を携えて怠け者を容赦なく薙ぎ払う。",
+      "tactics": "大出刃包丁の広範囲薙ぎ払い予兆をジャスト回避でいなし、鬼面と藁簑を部位破壊して豪華な新春報酬を掴み取ろう！（※1月のみ挑戦可能）",
+      "drops": "16,000 G · 精錬魔石 ×10 · 星辰の魔晶石 ×2 · カジノコイン ×300 · なまはげの鬼面 · 高ランク装備"
+    }
+  ],
+  "spawnNames": {
+    "field": {
+      "goblin": "シャドウゴブリン (強襲型)",
+      "mage": "アストラル・メイジ (遠隔型)",
+      "golem": "アイアン・ゴーレム (重装突撃)",
+      "boss": "【ワールドボス】獄炎竜イグニス",
+      "frost_wolf": "フロストウルフ (白銀の氷狼)",
+      "magma_golem": "マグマゴーレム (溶岩巨兵)",
+      "sakura_kitsune": "桜霊キツネ (九尾の桜妖狐)",
+      "crystal_wyrm": "クリスタルワーム (氷晶の幼竜)",
+      "snow_yeti": "アバランチ・イエティ (雪山の巨獣)",
+      "skeleton_swordsman": "骸骨剣士 [ボーンブレード]",
+      "goblin_axeman": "ゴブリン斧戦士 [バトルアックス]",
+      "orc_halberdier": "オーク槍兵 [鋼鉄ハルバード]",
+      "dark_mage_staff": "暗黒魔導士 [紅蓮の魔導杖]",
+      "frost_knight_lance": "氷騎士ランサー [氷晶ランス]",
+      "santa_boss": "【クリスマスボス】聖夜の覇王サンタクロース",
+      "namahage_boss": "【1月限定ボス】荒ぶる来訪神・大鬼なまはげ"
+    },
+    "dungeon": {
+      "goblin": "深淵のシャドウゴブリン",
+      "mage": "深淵のアストラル・メイジ",
+      "golem": "迷宮守護アイアン・ゴーレム"
+    },
+    "labyrinthPrefixes": {
+      "goblin": "深淵の影ゴブリン",
+      "mage": "迷宮アストラル導師",
+      "golem": "古代迷宮ガーディアン"
+    }
+  },
+  "infiniteBossTitles": [
+    "深淵の第1層守護竜・アビスドレイク",
+    "深淵の劫火王・イグニス＝オルタ",
+    "星喰らいの冥界竜・ネクロム",
+    "虚無の黒曜皇帝・カオスレギオン",
+    "神話殲滅竜・バハムート＝ゼロ"
+  ],
+  "labyrinthFloors": {
+    "totalFloors": 30,
+    "floorNames": [
+      "第1層：苔むした古代地下回廊",
+      "第2層：忘却の地下水脈",
+      "第3層：青燐の魔晶洞窟",
+      "第4層：黒鉄の処刑監獄",
+      "第5層【守護領域】：骸骨騎士団長の広間",
+      "第6層：怨嗟の暗黒水路",
+      "第7層：星喰らいの実験回廊",
+      "第8層：紅蓮溶岩の地下空洞",
+      "第9層：虚無の封印祭壇",
+      "第10層【守護領域】：深淵魔導王の玉座",
+      "第11層：時空歪曲の黒曜回廊",
+      "第12層：古竜の骸骨墓所",
+      "第13層：星辰崩壊の断罪間",
+      "第14層：神話封印の地下聖堂",
+      "第15層【守護領域】：深淵迷宮王アビスロードの聖域",
+      "第16層：銀霧の古代鍛冶遺構",
+      "第17層：氷結星脈の氷柱回廊",
+      "第18層：黒雷轟く魔導機関室",
+      "第19層：奈落の双子回廊",
+      "第20層【守護領域】：黒曜戦鬼デュラハンの闘技場",
+      "第21層：深層魔晶の無限回廊",
+      "第22層：月影沈む地下神殿",
+      "第23層：冥界門前の嘆き廊",
+      "第24層：星蝕龍の古戦場跡",
+      "第25層【守護領域】：星砕きの冥界将軍の玉座",
+      "第26層：混沌紡ぐ時空の裂け目",
+      "第27層：蒼黒晶の無限図書館",
+      "第28層：終焉の黒曜城塞",
+      "第29層：創世神話の最深聖廊",
+      "第30層【最終最深部】：深淵創世皇アビスロード＝オメガの聖域"
+    ],
+    "guardianNames": [
+      "地下迷宮の斥候ゴブリン兵",
+      "地下水脈の魔導スライム",
+      "青燐のクリスタルゴーレム",
+      "黒鉄の重装ガーディアン",
+      "【第5層守護主】骸骨騎士団長デス・カリバー",
+      "暗黒水路のシャドウメイジ",
+      "星喰らいのキメラゴーレム",
+      "溶岩洞のヘルハウンド",
+      "封印祭壇のアビスプリースト",
+      "【第10層守護主】深淵魔導王アーク・ネクロマンサー",
+      "黒曜回廊のヴォイドナイト",
+      "古竜墓所のドラゴニックゴーレム",
+      "断罪間のカオスインクイジター",
+      "地下聖堂のセラフィムガード",
+      "【第15層守護主】深淵迷宮王アビスロード＝オリジン",
+      "鍛冶遺構のミスリルゴーレム",
+      "氷柱回廊のフロストレイス",
+      "魔導機関室のサンダーメイジ",
+      "双子回廊のブラッドナイト",
+      "【第20層守護主】黒曜戦鬼デュラハン＝レックス",
+      "無限回廊のアルカナガーディアン",
+      "地下神殿のムーンシャドウ",
+      "嘆き廊のデスソーサラー",
+      "古戦場跡のボーンワイバーン",
+      "【第25層守護主】星砕きの冥界将軍タナトス",
+      "時空の裂け目のアストラルビースト",
+      "無限図書館のグリモアゴーレム",
+      "黒曜城塞のアビスパラディン",
+      "最深聖廊のセレスティアル・シャドウ",
+      "【第30層最終皇】深淵創世皇アビスロード＝オメガ"
+    ]
+  }
+}

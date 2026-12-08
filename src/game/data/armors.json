@@ -1,0 +1,371 @@
+{
+  "initialArmor": {
+    "slot": "chest",
+    "baseName": "聖堂騎士の重鎧",
+    "rarity": "E",
+    "obtainedFrom": "初期装備"
+  },
+  "initialHead": {
+    "slot": "head",
+    "baseName": "聖堂騎士の兜",
+    "rarity": "E",
+    "obtainedFrom": "初期装備"
+  },
+  "initialChest": {
+    "slot": "chest",
+    "baseName": "聖堂騎士の重鎧",
+    "rarity": "E",
+    "obtainedFrom": "初期装備"
+  },
+  "initialLegs": {
+    "slot": "legs",
+    "baseName": "聖堂騎士のレギンス",
+    "rarity": "E",
+    "obtainedFrom": "初期装備"
+  },
+  "initialBoots": {
+    "slot": "boots",
+    "baseName": "聖堂騎士の鉄靴",
+    "rarity": "E",
+    "obtainedFrom": "初期装備"
+  },
+  "initialAccessory": {
+    "slot": "accessory",
+    "baseName": "星見の祈りの指輪",
+    "rarity": "E",
+    "obtainedFrom": "初期装備"
+  },
+  "headNames": [
+    "聖堂騎士の兜",
+    "見習い冒険者のレザーフード",
+    "白銀のサークレット",
+    "桜霊の花冠ハット",
+    "氷晶のフロストクラウン",
+    "竜鱗のバトルヘルム",
+    "影歩みのアサシンマスク",
+    "星詠みの大賢者帽",
+    "紅蓮の戦鬼仮面",
+    "星霊の蒼輝ティアラ",
+    "創世神の聖冠"
+  ],
+  "chestNames": [
+    "聖堂騎士の重鎧",
+    "冒険者のチェインメイル",
+    "エセリア守護者の聖鎧",
+    "桜霊の羽織ジャケット",
+    "氷騎士のフロストプレート",
+    "竜鱗のミスリルアーマー",
+    "黒曜の深淵チェストガード",
+    "大賢者の星紋ローブ",
+    "紅蓮の覇王ブレストプレート",
+    "星霊の蒼輝プレート",
+    "創世神話の聖帝鎧"
+  ],
+  "armorNames": [
+    "聖堂騎士の重鎧",
+    "冒険者のチェインメイル",
+    "エセリア守護者の聖鎧",
+    "桜霊の羽織ジャケット",
+    "氷騎士のフロストプレート",
+    "竜鱗のミスリルアーマー",
+    "黒曜の深淵チェストガード",
+    "大賢者の星紋ローブ",
+    "紅蓮の覇王ブレストプレート",
+    "星霊の蒼輝プレート",
+    "創世神話の聖帝鎧"
+  ],
+  "legsNames": [
+    "聖堂騎士のレギンス",
+    "旅人の強化レザーレギンス",
+    "白銀騎士のチェインレギンス",
+    "桜花の霊布袴レギンス",
+    "氷結耐性のフロストレギンス",
+    "竜鱗のミスリルグリーブ",
+    "黒曜の深淵バトルタイツ",
+    "星詠みの魔導レギンス",
+    "紅蓮の戦鬼キュイス",
+    "星霊の蒼輝レギンス",
+    "創世神の星辰レギンス"
+  ],
+  "bootsNames": [
+    "聖堂騎士の鉄靴",
+    "冒険者の軽革ブーツ",
+    "疾風のウインドブーツ",
+    "桜霊の飛燕ブーツ",
+    "白銀雪原のフロストブーツ",
+    "竜鱗のミスリルブーツ",
+    "影歩みの静音ブーツ",
+    "黒曜の深淵戦靴",
+    "紅蓮の覇王グリーブブーツ",
+    "星霊の蒼輝ストライダー",
+    "創世神の天駆ける聖靴"
+  ],
+  "accessoryNames": [
+    "星見の祈りの指輪",
+    "冒険者の幸運ペンダント",
+    "サンクチュアリ聖印章",
+    "桜花の霊玉イヤリング",
+    "氷晶の蒼輝ブローチ",
+    "獄炎竜の逆鱗護符",
+    "深淵の魔導アミュレット",
+    "蒼穹の星辰クロノリング",
+    "覇王の黄金紋章",
+    "星霊の天球ペンダント",
+    "創世神の星環オーブ"
+  ],
+  "slotMultipliers": {
+    "head": {
+      "atkMult": 0.25,
+      "critMult": 0.45,
+      "hpMult": 0.6,
+      "mpMult": 0.6
+    },
+    "chest": {
+      "atkMult": 0.35,
+      "critMult": 0.3,
+      "hpMult": 1.05,
+      "mpMult": 0.45
+    },
+    "legs": {
+      "atkMult": 0.3,
+      "critMult": 0.35,
+      "hpMult": 0.8,
+      "mpMult": 0.4
+    },
+    "boots": {
+      "atkMult": 0.35,
+      "critMult": 0.55,
+      "hpMult": 0.55,
+      "mpMult": 0.45
+    },
+    "armor": {
+      "atkMult": 0.35,
+      "critMult": 0.3,
+      "hpMult": 1.05,
+      "mpMult": 0.45
+    },
+    "accessory": {
+      "atkMult": 0.75,
+      "critMult": 1.35,
+      "hpMult": 0.75,
+      "mpMult": 1.4
+    }
+  },
+  "rarities": [
+    {
+      "id": "E",
+      "rankIndex": 0,
+      "label": "E",
+      "weight": 3600,
+      "atkBonus": 8,
+      "critBonus": 0,
+      "maxHpBonus": 24,
+      "maxMpBonus": 8,
+      "sellValue": 90,
+      "badgeClass": "bg-slate-800 text-slate-300 border-slate-600",
+      "textClass": "text-slate-300"
+    },
+    {
+      "id": "D",
+      "rankIndex": 1,
+      "label": "D",
+      "weight": 2500,
+      "atkBonus": 15,
+      "critBonus": 1,
+      "maxHpBonus": 50,
+      "maxMpBonus": 15,
+      "sellValue": 175,
+      "badgeClass": "bg-stone-800 text-stone-200 border-stone-500",
+      "textClass": "text-stone-200"
+    },
+    {
+      "id": "C",
+      "rankIndex": 2,
+      "label": "C",
+      "weight": 1650,
+      "atkBonus": 32,
+      "critBonus": 2,
+      "maxHpBonus": 110,
+      "maxMpBonus": 35,
+      "sellValue": 325,
+      "badgeClass": "bg-emerald-950 text-emerald-300 border-emerald-500/70",
+      "textClass": "text-emerald-300"
+    },
+    {
+      "id": "B",
+      "rankIndex": 3,
+      "label": "B",
+      "weight": 1050,
+      "atkBonus": 55,
+      "critBonus": 4,
+      "maxHpBonus": 190,
+      "maxMpBonus": 60,
+      "sellValue": 550,
+      "badgeClass": "bg-teal-950 text-teal-300 border-teal-400/70",
+      "textClass": "text-teal-300"
+    },
+    {
+      "id": "A",
+      "rankIndex": 4,
+      "label": "A",
+      "weight": 620,
+      "atkBonus": 85,
+      "critBonus": 6,
+      "maxHpBonus": 300,
+      "maxMpBonus": 95,
+      "sellValue": 900,
+      "badgeClass": "bg-sky-950 text-sky-300 border-sky-400/80",
+      "textClass": "text-sky-300"
+    },
+    {
+      "id": "S",
+      "rankIndex": 5,
+      "label": "S",
+      "weight": 340,
+      "atkBonus": 130,
+      "critBonus": 9,
+      "maxHpBonus": 460,
+      "maxMpBonus": 140,
+      "sellValue": 1500,
+      "badgeClass": "bg-indigo-950 text-indigo-200 border-indigo-400",
+      "textClass": "text-indigo-300"
+    },
+    {
+      "id": "SS",
+      "rankIndex": 6,
+      "label": "SS",
+      "weight": 145,
+      "atkBonus": 190,
+      "critBonus": 13,
+      "maxHpBonus": 680,
+      "maxMpBonus": 200,
+      "sellValue": 2400,
+      "badgeClass": "bg-purple-950 text-purple-200 border-purple-400",
+      "textClass": "text-purple-300"
+    },
+    {
+      "id": "SSS",
+      "rankIndex": 7,
+      "label": "SSS",
+      "weight": 62,
+      "atkBonus": 270,
+      "critBonus": 17,
+      "maxHpBonus": 950,
+      "maxMpBonus": 280,
+      "sellValue": 3750,
+      "badgeClass": "bg-fuchsia-950 text-fuchsia-200 border-fuchsia-400",
+      "textClass": "text-fuchsia-300"
+    },
+    {
+      "id": "SSSS",
+      "rankIndex": 8,
+      "label": "SSSS",
+      "weight": 22,
+      "atkBonus": 380,
+      "critBonus": 22,
+      "maxHpBonus": 1350,
+      "maxMpBonus": 380,
+      "sellValue": 6000,
+      "badgeClass": "bg-rose-950 text-rose-200 border-rose-400",
+      "textClass": "text-rose-300"
+    },
+    {
+      "id": "SSSSS",
+      "rankIndex": 9,
+      "label": "SSSSS",
+      "weight": 8,
+      "atkBonus": 520,
+      "critBonus": 28,
+      "maxHpBonus": 1850,
+      "maxMpBonus": 520,
+      "sellValue": 9500,
+      "badgeClass": "bg-orange-950 text-orange-200 border-orange-400",
+      "textClass": "text-orange-300"
+    },
+    {
+      "id": "レジェンド",
+      "rankIndex": 10,
+      "label": "レジェンド",
+      "weight": 3,
+      "atkBonus": 750,
+      "critBonus": 38,
+      "maxHpBonus": 2800,
+      "maxMpBonus": 750,
+      "sellValue": 17500,
+      "badgeClass": "bg-amber-400 text-slate-950 border-yellow-200 shadow-lg",
+      "textClass": "text-amber-300"
+    }
+  ],
+  "enchants": [
+    {
+      "id": "enc_flame_1",
+      "name": "紅蓮の鋭刃 I",
+      "tier": "I",
+      "atkBonus": 25,
+      "critBonus": 2,
+      "maxHpBonus": 0,
+      "maxMpBonus": 0,
+      "badgeColor": "text-orange-300 border-orange-500/50 bg-orange-950/60"
+    },
+    {
+      "id": "enc_life_1",
+      "name": "大樹の祝福 I",
+      "tier": "I",
+      "atkBonus": 10,
+      "critBonus": 0,
+      "maxHpBonus": 180,
+      "maxMpBonus": 40,
+      "badgeColor": "text-emerald-300 border-emerald-500/50 bg-emerald-950/60"
+    },
+    {
+      "id": "enc_ gale_2",
+      "name": "疾風の会心 II",
+      "tier": "II",
+      "atkBonus": 40,
+      "critBonus": 6,
+      "maxHpBonus": 80,
+      "maxMpBonus": 30,
+      "badgeColor": "text-teal-300 border-teal-500/50 bg-teal-950/60"
+    },
+    {
+      "id": "enc_astral_2",
+      "name": "星辰の魔導 II",
+      "tier": "II",
+      "atkBonus": 55,
+      "critBonus": 4,
+      "maxHpBonus": 120,
+      "maxMpBonus": 110,
+      "badgeColor": "text-sky-300 border-sky-500/50 bg-sky-950/60"
+    },
+    {
+      "id": "enc_dragon_3",
+      "name": "獄炎竜の覇気 III",
+      "tier": "III",
+      "atkBonus": 95,
+      "critBonus": 9,
+      "maxHpBonus": 280,
+      "maxMpBonus": 80,
+      "badgeColor": "text-purple-300 border-purple-500/50 bg-purple-950/60"
+    },
+    {
+      "id": "enc_abyss_3",
+      "name": "深淵王の威光 III",
+      "tier": "III",
+      "atkBonus": 120,
+      "critBonus": 12,
+      "maxHpBonus": 350,
+      "maxMpBonus": 120,
+      "badgeColor": "text-fuchsia-300 border-fuchsia-500/50 bg-fuchsia-950/60"
+    },
+    {
+      "id": "enc_mythic_god",
+      "name": "【神話】エセリア創世の刻印",
+      "tier": "神話",
+      "atkBonus": 210,
+      "critBonus": 18,
+      "maxHpBonus": 650,
+      "maxMpBonus": 220,
+      "badgeColor": "text-amber-300 border-amber-400 bg-amber-950/80"
+    }
+  ]
+}

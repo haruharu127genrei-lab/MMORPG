@@ -1,0 +1,6 @@
+{
+  "name": "Aetheria Online - 3D MMORPG",
+  "description": "Three.jsによる3Dフィールド探索・部位破壊バトル・武具精錬・生活錬金・ワールドボス討伐を備えたファンタジーMMORPG",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

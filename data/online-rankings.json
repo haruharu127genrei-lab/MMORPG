@@ -1,0 +1,42 @@
+{
+  "bossRush": [
+    {
+      "id": "run_1796691386858_rsxk",
+      "playerName": "アーク",
+      "playerLevel": 35,
+      "playerJob": "パラディン",
+      "clearedFloor": 43,
+      "clearTimeMs": 135348,
+      "difficulty": "normal",
+      "weaponLabel": "蒼穹の星弓アルテミス +0 [SS]",
+      "recordedAt": "2026-12-08T00:58:42.541Z"
+    }
+  ],
+  "weeklyBossRush": {
+    "2026-W50": [
+      {
+        "id": "run_1796691386858_rsxk",
+        "playerName": "アーク",
+        "playerLevel": 35,
+        "playerJob": "パラディン",
+        "clearedFloor": 43,
+        "clearTimeMs": 135348,
+        "difficulty": "normal",
+        "weaponLabel": "蒼穹の星弓アルテミス +0 [SS]",
+        "recordedAt": "2026-12-08T00:58:42.541Z"
+      }
+    ]
+  },
+  "santaBoss": [
+    {
+      "id": "santa_アーク",
+      "playerName": "アーク",
+      "playerLevel": 26,
+      "playerJob": "パラディン",
+      "defeatedCount": 14,
+      "maxHpMultiplier": 22.74,
+      "maxScaledHp": 1000,
+      "recordedAt": "2026-12-08T00:56:23.829Z"
+    }
+  ]
+}

@@ -1,0 +1,468 @@
+{
+  "playerHitbox": {
+    "collisionRadius": 0.48,
+    "hurtboxRadius": 0.35,
+    "jumpEvadeHeight": 1.8
+  },
+  "raidBossConfig": {
+    "name": "【レイドボス】星蝕の魔神龍アビス・バハムート",
+    "baseHp": 6200,
+    "maxStagger": 340,
+    "goldReward": 9000,
+    "stoneReward": 12,
+    "shardReward": 15,
+    "medalReward": 3,
+    "fulfillmentReward": 45,
+    "arenaCenter": { "x": 92, "z": -72 },
+    "summonSpawn": { "x": 92, "z": -52 },
+    "arenaRadius": 28
+  },
+  "archetypes": {
+    "goblin": {
+      "policy": "melee_swarmer",
+      "baseHp": 140,
+      "maxStagger": 80,
+      "hitboxRadius": 3.2,
+      "encounterRadius": 17,
+      "hudSyncRadius": 0,
+      "engageRange": 18,
+      "stopRange": 2.1,
+      "moveSpeed": 3.6,
+      "allyStaggerGain": 8,
+      "allyRaidSynergyMultiplier": 1.0,
+      "phases": {
+        "phase1": {
+          "label": "強襲突進",
+          "triggerRange": 2.9,
+          "strikeRadius": 2.25,
+          "baseDamage": 35,
+          "windupSec": 0.55,
+          "cooldownSec": 2.6
+        }
+      }
+    },
+    "mage": {
+      "policy": "ranged_kiter",
+      "baseHp": 160,
+      "maxStagger": 80,
+      "hitboxRadius": 3.2,
+      "encounterRadius": 17,
+      "hudSyncRadius": 0,
+      "engageRange": 20,
+      "stopRange": 5.5,
+      "kiteMaxRange": 9.5,
+      "moveSpeed": 2.4,
+      "retreatSpeed": 3.0,
+      "orbitSpeed": 2.2,
+      "orbitAngularRate": 0.75,
+      "allyStaggerGain": 8,
+      "allyRaidSynergyMultiplier": 1.0,
+      "phases": {
+        "phase1": {
+          "label": "星辰魔弾",
+          "triggerRange": 9.2,
+          "strikeRadius": 8.4,
+          "baseDamage": 35,
+          "windupSec": 0.55,
+          "cooldownSec": 2.6
+        }
+      }
+    },
+    "golem": {
+      "policy": "heavy_charger",
+      "baseHp": 280,
+      "maxStagger": 80,
+      "hitboxRadius": 3.8,
+      "encounterRadius": 17,
+      "hudSyncRadius": 0,
+      "engageRange": 20,
+      "stopRange": 2.6,
+      "moveSpeed": 2.2,
+      "allyStaggerGain": 8,
+      "allyRaidSynergyMultiplier": 1.0,
+      "phases": {
+        "phase1": {
+          "label": "重装粉砕撃",
+          "triggerRange": 3.3,
+          "strikeRadius": 2.75,
+          "baseDamage": 55,
+          "windupSec": 0.55,
+          "cooldownSec": 2.6
+        }
+      }
+    },
+    "boss": {
+      "policy": "world_boss",
+      "baseHp": 1500,
+      "maxStagger": 200,
+      "hitboxRadius": 5.6,
+      "encounterRadius": 36,
+      "hudSyncRadius": 34,
+      "engageRange": 30,
+      "stopRange": 4.2,
+      "moveSpeed": 2.8,
+      "wingsBrokenMoveSpeed": 1.8,
+      "allyStaggerGain": 8,
+      "allyRaidSynergyMultiplier": 1.0,
+      "partBreak": {
+        "hornHpRatio": 0.7,
+        "hornBreakLabel": "黄金の双角 (攻撃力弱体化 & 報酬増加)",
+        "wingsHpRatio": 0.35,
+        "wingsBreakLabel": "獄炎の翼 (機動停止 & 魔石ボーナス)"
+      },
+      "phases": {
+        "phase1": {
+          "label": "獄炎竜ブレス",
+          "triggerRange": 7.4,
+          "strikeRadius": 6.4,
+          "baseDamage": 145,
+          "hornBrokenDamage": 95,
+          "windupSec": 0.85,
+          "cooldownSec": 3.2
+        }
+      }
+    },
+    "raid_boss": {
+      "policy": "two_phase_raid",
+      "baseHp": 6200,
+      "maxStagger": 340,
+      "hitboxRadius": 6.6,
+      "encounterRadius": 36,
+      "hudSyncRadius": 34,
+      "engageRange": 36,
+      "stopRange": 5.4,
+      "moveSpeed": 2.8,
+      "phase2MoveSpeed": 3.6,
+      "wingsBrokenMoveSpeed": 2.1,
+      "phase2ThresholdRatio": 0.5,
+      "allyStaggerGain": 14,
+      "allyRaidSynergyMultiplier": 1.35,
+      "partBreak": {
+        "hornHpRatio": 0.7,
+        "hornBreakLabel": "星蝕の双角 (攻撃力弱体化 & レイド報酬増加)",
+        "wingsHpRatio": 0.35,
+        "wingsBreakLabel": "星蝕の虚空翼 (機動停止 & 結晶ボーナス)"
+      },
+      "phases": {
+        "phase1": {
+          "label": "Phase 1: 星蝕魔龍爪",
+          "triggerRange": 9.0,
+          "strikeRadius": 8.0,
+          "baseDamage": 155,
+          "hornBrokenDamage": 120,
+          "windupSec": 0.95,
+          "cooldownSec": 2.9
+        },
+        "phase2": {
+          "label": "Phase 2: 星蝕覚醒ノヴァ",
+          "triggerRange": 10.2,
+          "strikeRadius": 9.2,
+          "baseDamage": 185,
+          "hornBrokenDamage": 120,
+          "windupSec": 0.8,
+          "cooldownSec": 2.4
+        }
+      }
+    },
+    "frost_wolf": {
+      "policy": "melee_swarmer",
+      "baseHp": 210,
+      "maxStagger": 90,
+      "hitboxRadius": 3.3,
+      "encounterRadius": 18,
+      "hudSyncRadius": 0,
+      "engageRange": 20,
+      "stopRange": 2.2,
+      "moveSpeed": 4.4,
+      "allyStaggerGain": 9,
+      "allyRaidSynergyMultiplier": 1.0,
+      "phases": {
+        "phase1": {
+          "label": "氷牙突襲",
+          "triggerRange": 3.1,
+          "strikeRadius": 2.4,
+          "baseDamage": 44,
+          "windupSec": 0.5,
+          "cooldownSec": 2.3
+        }
+      }
+    },
+    "magma_golem": {
+      "policy": "heavy_charger",
+      "baseHp": 390,
+      "maxStagger": 115,
+      "hitboxRadius": 4.1,
+      "encounterRadius": 18,
+      "hudSyncRadius": 0,
+      "engageRange": 20,
+      "stopRange": 2.8,
+      "moveSpeed": 2.1,
+      "allyStaggerGain": 10,
+      "allyRaidSynergyMultiplier": 1.0,
+      "phases": {
+        "phase1": {
+          "label": "溶岩粉砕拳",
+          "triggerRange": 3.6,
+          "strikeRadius": 3.1,
+          "baseDamage": 72,
+          "windupSec": 0.7,
+          "cooldownSec": 2.9
+        }
+      }
+    },
+    "sakura_kitsune": {
+      "policy": "ranged_kiter",
+      "baseHp": 250,
+      "maxStagger": 85,
+      "hitboxRadius": 3.3,
+      "encounterRadius": 18,
+      "hudSyncRadius": 0,
+      "engageRange": 21,
+      "stopRange": 5.8,
+      "kiteMaxRange": 10.0,
+      "moveSpeed": 3.1,
+      "retreatSpeed": 3.4,
+      "orbitSpeed": 2.6,
+      "orbitAngularRate": 0.9,
+      "allyStaggerGain": 9,
+      "allyRaidSynergyMultiplier": 1.0,
+      "phases": {
+        "phase1": {
+          "label": "桜霊狐火弾",
+          "triggerRange": 9.6,
+          "strikeRadius": 8.6,
+          "baseDamage": 48,
+          "windupSec": 0.55,
+          "cooldownSec": 2.5
+        }
+      }
+    },
+    "crystal_wyrm": {
+      "policy": "heavy_charger",
+      "baseHp": 340,
+      "maxStagger": 105,
+      "hitboxRadius": 3.9,
+      "encounterRadius": 19,
+      "hudSyncRadius": 0,
+      "engageRange": 22,
+      "stopRange": 3.0,
+      "moveSpeed": 3.2,
+      "allyStaggerGain": 10,
+      "allyRaidSynergyMultiplier": 1.0,
+      "phases": {
+        "phase1": {
+          "label": "氷晶ブレス",
+          "triggerRange": 4.4,
+          "strikeRadius": 3.6,
+          "baseDamage": 62,
+          "windupSec": 0.65,
+          "cooldownSec": 2.7
+        }
+      }
+    },
+    "snow_yeti": {
+      "policy": "heavy_charger",
+      "baseHp": 440,
+      "maxStagger": 120,
+      "hitboxRadius": 4.2,
+      "encounterRadius": 19,
+      "hudSyncRadius": 0,
+      "engageRange": 21,
+      "stopRange": 2.9,
+      "moveSpeed": 2.5,
+      "allyStaggerGain": 10,
+      "allyRaidSynergyMultiplier": 1.0,
+      "phases": {
+        "phase1": {
+          "label": "雪崩ハンマー",
+          "triggerRange": 3.7,
+          "strikeRadius": 3.2,
+          "baseDamage": 76,
+          "windupSec": 0.72,
+          "cooldownSec": 2.8
+        }
+      }
+    },
+    "skeleton_swordsman": {
+      "policy": "melee_swarmer",
+      "baseHp": 220,
+      "maxStagger": 90,
+      "hitboxRadius": 3.3,
+      "encounterRadius": 18,
+      "hudSyncRadius": 0,
+      "engageRange": 19,
+      "stopRange": 2.3,
+      "moveSpeed": 3.5,
+      "allyStaggerGain": 9,
+      "allyRaidSynergyMultiplier": 1.0,
+      "phases": {
+        "phase1": {
+          "label": "ボーン大剣斬り",
+          "triggerRange": 3.4,
+          "strikeRadius": 2.7,
+          "baseDamage": 50,
+          "windupSec": 0.55,
+          "cooldownSec": 2.4
+        }
+      }
+    },
+    "goblin_axeman": {
+      "policy": "melee_swarmer",
+      "baseHp": 260,
+      "maxStagger": 95,
+      "hitboxRadius": 3.4,
+      "encounterRadius": 18,
+      "hudSyncRadius": 0,
+      "engageRange": 19,
+      "stopRange": 2.4,
+      "moveSpeed": 3.4,
+      "allyStaggerGain": 9,
+      "allyRaidSynergyMultiplier": 1.0,
+      "phases": {
+        "phase1": {
+          "label": "戦斧両断",
+          "triggerRange": 3.4,
+          "strikeRadius": 2.8,
+          "baseDamage": 58,
+          "windupSec": 0.62,
+          "cooldownSec": 2.6
+        }
+      }
+    },
+    "orc_halberdier": {
+      "policy": "heavy_charger",
+      "baseHp": 360,
+      "maxStagger": 110,
+      "hitboxRadius": 3.9,
+      "encounterRadius": 19,
+      "hudSyncRadius": 0,
+      "engageRange": 21,
+      "stopRange": 3.1,
+      "moveSpeed": 2.7,
+      "allyStaggerGain": 10,
+      "allyRaidSynergyMultiplier": 1.0,
+      "phases": {
+        "phase1": {
+          "label": "鋼鉄ハルバード薙ぎ",
+          "triggerRange": 4.2,
+          "strikeRadius": 3.5,
+          "baseDamage": 68,
+          "windupSec": 0.65,
+          "cooldownSec": 2.7
+        }
+      }
+    },
+    "dark_mage_staff": {
+      "policy": "ranged_kiter",
+      "baseHp": 270,
+      "maxStagger": 85,
+      "hitboxRadius": 3.3,
+      "encounterRadius": 19,
+      "hudSyncRadius": 0,
+      "engageRange": 22,
+      "stopRange": 6.0,
+      "kiteMaxRange": 10.5,
+      "moveSpeed": 2.5,
+      "retreatSpeed": 3.1,
+      "orbitSpeed": 2.3,
+      "orbitAngularRate": 0.8,
+      "allyStaggerGain": 9,
+      "allyRaidSynergyMultiplier": 1.0,
+      "phases": {
+        "phase1": {
+          "label": "紅蓮魔杖バースト",
+          "triggerRange": 9.8,
+          "strikeRadius": 8.8,
+          "baseDamage": 56,
+          "windupSec": 0.6,
+          "cooldownSec": 2.6
+        }
+      }
+    },
+    "frost_knight_lance": {
+      "policy": "heavy_charger",
+      "baseHp": 410,
+      "maxStagger": 115,
+      "hitboxRadius": 4.0,
+      "encounterRadius": 19,
+      "hudSyncRadius": 0,
+      "engageRange": 22,
+      "stopRange": 3.2,
+      "moveSpeed": 3.1,
+      "allyStaggerGain": 10,
+      "allyRaidSynergyMultiplier": 1.0,
+      "phases": {
+        "phase1": {
+          "label": "氷晶ランス突貫",
+          "triggerRange": 4.5,
+          "strikeRadius": 3.7,
+          "baseDamage": 74,
+          "windupSec": 0.62,
+          "cooldownSec": 2.6
+        }
+      }
+    },
+    "santa_boss": {
+      "policy": "world_boss",
+      "baseHp": 4200,
+      "maxStagger": 260,
+      "hitboxRadius": 5.8,
+      "encounterRadius": 34,
+      "hudSyncRadius": 32,
+      "engageRange": 32,
+      "stopRange": 4.5,
+      "moveSpeed": 3.0,
+      "wingsBrokenMoveSpeed": 2.2,
+      "allyStaggerGain": 12,
+      "allyRaidSynergyMultiplier": 1.25,
+      "partBreak": {
+        "hornHpRatio": 0.7,
+        "hornBreakLabel": "聖夜の赤い帽子 (攻撃力弱体化 & プレゼント追加)",
+        "wingsHpRatio": 0.35,
+        "wingsBreakLabel": "巨大プレゼント袋 (機動低下 & 魔石ボーナス)"
+      },
+      "phases": {
+        "phase1": {
+          "label": "聖夜プレゼント爆弾＆キャンディ戦槌",
+          "triggerRange": 7.8,
+          "strikeRadius": 6.8,
+          "baseDamage": 135,
+          "hornBrokenDamage": 92,
+          "windupSec": 0.85,
+          "cooldownSec": 2.8
+        }
+      }
+    },
+    "namahage_boss": {
+      "policy": "world_boss",
+      "baseHp": 5200,
+      "maxStagger": 300,
+      "hitboxRadius": 5.8,
+      "encounterRadius": 34,
+      "hudSyncRadius": 32,
+      "engageRange": 32,
+      "stopRange": 4.6,
+      "moveSpeed": 3.3,
+      "wingsBrokenMoveSpeed": 2.35,
+      "allyStaggerGain": 12,
+      "allyRaidSynergyMultiplier": 1.3,
+      "partBreak": {
+        "hornHpRatio": 0.7,
+        "hornBreakLabel": "赤鬼の角付き鬼面 (攻撃力弱体化 & 新春報酬追加)",
+        "wingsHpRatio": 0.35,
+        "wingsBreakLabel": "藁簑・ケデ纏い (機動低下 & 魔石ボーナス)"
+      },
+      "phases": {
+        "phase1": {
+          "label": "泣く子はいねがー！大出刃包丁薙ぎ払い",
+          "triggerRange": 8.0,
+          "strikeRadius": 7.0,
+          "baseDamage": 152,
+          "hornBrokenDamage": 102,
+          "windupSec": 0.82,
+          "cooldownSec": 2.65
+        }
+      }
+    }
+  }
+}
