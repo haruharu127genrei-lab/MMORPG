@@ -71,23 +71,23 @@ export const BILLING_CATALOG: BillingProductDefinition[] = [
     id: 'starter_pack',
     name: '冒険者スターターパック',
     shortDesc: '序盤〜中盤の装備強化と回復アイテムを一気に補強する人気パック',
-    amount: 150,
+    amount: 500,
     mode: 'payment',
     badge: '初回おすすめ',
     accent: 'emerald',
-    icon: '🎒',
+    icon: 'PACK',
     rewardSummary: [
-      '15,000 G',
-      '精錬強化石 ×60',
-      '特級回復ポーション ×15',
-      '魔力霊水 ×10',
+      '45,000 G',
+      '精錬強化石 ×150',
+      '特級回復ポーション ×25',
+      '魔力霊水 ×15',
     ],
     rewards: {
-      gold: 15000,
-      stones: 60,
+      gold: 45000,
+      stones: 150,
       combatItems: {
-        item_hi_potion: 15,
-        item_ether_tonic: 10,
+        item_hi_potion: 25,
+        item_ether_tonic: 15,
       },
     },
   },
@@ -95,43 +95,43 @@ export const BILLING_CATALOG: BillingProductDefinition[] = [
     id: 'refine_stone_pack',
     name: '古代鍛冶・精錬強化石パック',
     shortDesc: '武器・防具の＋100進化を目指す冒険者向けの強化資材セット',
-    amount: 300,
+    amount: 750,
     mode: 'payment',
     badge: '強化向け',
     accent: 'sky',
-    icon: '💎',
+    icon: 'STONE',
     rewardSummary: [
-      '精錬強化石 ×180',
-      '武具の欠片 ×45',
-      '20,000 G',
+      '精錬強化石 ×320',
+      '武具の欠片 ×90',
+      '60,000 G',
     ],
     rewards: {
-      gold: 20000,
-      stones: 180,
-      equipShards: 45,
+      gold: 60000,
+      stones: 320,
+      equipShards: 90,
     },
   },
   {
     id: 'royal_casino_shard_pack',
     name: '王宮カジノ＆武具欠片パック',
     shortDesc: '王宮カジノのVIP景品交換や高レア装備交換に使える贅沢セット',
-    amount: 500,
+    amount: 1000,
     mode: 'payment',
     badge: '人気',
     accent: 'purple',
-    icon: '🎰',
+    icon: 'CASINO',
     rewardSummary: [
-      'カジノコイン ×2,500',
-      '武具の欠片 ×90',
-      'ギルドメダル ×30',
-      '轟雷爆弾 ×10',
+      'カジノコイン ×10,000',
+      '武具の欠片 ×160',
+      'ギルドメダル ×45',
+      '轟雷爆弾 ×15',
     ],
     rewards: {
-      casinoCoins: 2500,
-      equipShards: 90,
-      guildMedals: 30,
+      casinoCoins: 10000,
+      equipShards: 160,
+      guildMedals: 45,
       combatItems: {
-        item_dragon_bomb: 10,
+        item_dragon_bomb: 15,
       },
     },
   },
@@ -139,53 +139,53 @@ export const BILLING_CATALOG: BillingProductDefinition[] = [
     id: 'starlight_legend_pack',
     name: '星光レジェンド支援パック',
     shortDesc: '全資材を大容量で獲得し、限定称号「星光の支援者」を解放',
-    amount: 1000,
+    amount: 2500,
     mode: 'payment',
     badge: '大容量',
     accent: 'amber',
-    icon: '🌟',
+    icon: 'LEGEND',
     rewardSummary: [
-      '120,000 G',
-      '精錬強化石 ×500',
-      '武具の欠片 ×200',
-      'カジノコイン ×5,000',
+      '250,000 G',
+      '精錬強化石 ×800',
+      '武具の欠片 ×320',
+      'カジノコイン ×20,000',
       '限定称号「星光の支援者」',
     ],
     rewards: {
-      gold: 120000,
-      stones: 500,
-      equipShards: 200,
-      casinoCoins: 5000,
+      gold: 250000,
+      stones: 800,
+      equipShards: 320,
+      casinoCoins: 20000,
       combatItems: {
-        item_hi_potion: 30,
-        item_chrono_hourglass: 10,
+        item_hi_potion: 40,
+        item_chrono_hourglass: 15,
       },
       unlockTitle: '星光の支援者',
     },
   },
   {
     id: 'vip_monthly_pass',
-    name: 'エセリア VIP パス（月額）',
-    shortDesc: 'KaroPay月額サブスク。獲得ゴールド+25%・獲得EXP+25%＆毎月特典！',
-    amount: 300,
+    name: 'エセリア月額パス',
+    shortDesc: 'KaroPay月額サブスク。獲得ゴールド+25%・獲得EXP+25%＆毎月特典',
+    amount: 1000,
     mode: 'subscription',
     subscription: { interval: 'month', intervalCount: 1 },
-    badge: '月額サブスク',
+    badge: '月額パス',
     accent: 'amber',
-    icon: '👑',
+    icon: 'VIP',
     rewardSummary: [
       'VIP特権: 討伐Gold +25% / EXP +25%',
       '限定称号「エセリアVIP会員」',
-      '即座に 30,000 G & 精錬強化石 ×120',
+      '即座に 80,000 G & 精錬強化石 ×240',
       'KaroPay /subscriptions からいつでも解約可',
     ],
     rewards: {
-      gold: 30000,
-      stones: 120,
-      equipShards: 30,
+      gold: 80000,
+      stones: 240,
+      equipShards: 80,
       unlockTitle: 'エセリアVIP会員',
       vipPass: {
-        planName: 'エセリア VIP パス（月額）',
+        planName: 'エセリア月額パス',
         goldBonusPct: 25,
         expBonusPct: 25,
       },
@@ -193,28 +193,27 @@ export const BILLING_CATALOG: BillingProductDefinition[] = [
   },
   {
     id: 'vip_royal_permanent',
-    name: 'エセリア ロイヤルVIP（買い切り）',
-    shortDesc: '1回払いで永久VIP特権(Gold+35%/EXP+35%)＆豪華スタート資材を解放',
-    amount: 1500,
+    name: 'エセリア ロイヤルVIPパス',
+    shortDesc: '1回払いで永久VIP特権(Gold+35%/EXP+35%)＆大規模スタート資材を解放',
+    amount: 15000,
     mode: 'payment',
     badge: '永久VIP',
     accent: 'purple',
-    icon: '⚜️',
+    icon: 'ROYAL_VIP',
     rewardSummary: [
       '永久VIP特権: 討伐Gold +35% / EXP +35%',
       '限定称号「ロイヤルVIP」',
-      '100,000 G & 精錬強化石 ×400 & 欠片 ×150',
-      'カジノコイン ×4,000',
+      '400,000 G & 精錬強化石 ×1,500 & 欠片 ×500',
+      'カジノコイン ×60,000',
     ],
     rewards: {
-      gold: 100000,
-      stones: 400,
-      equipShards: 150,
-      casinoCoins: 4000,
+      gold: 400000,
+      stones: 1500,
+      equipShards: 500,
+      casinoCoins: 60000,
       unlockTitle: 'ロイヤルVIP',
-      unlockRoyalPass: true,
       vipPass: {
-        planName: 'エセリア ロイヤルVIP',
+        planName: 'エセリア ロイヤルVIPパス',
         goldBonusPct: 35,
         expBonusPct: 35,
       },
@@ -222,22 +221,24 @@ export const BILLING_CATALOG: BillingProductDefinition[] = [
   },
   {
     id: 'royal_pass_s1',
-    name: 'シーズン1 ロイヤルパス解放チケット',
-    shortDesc: '全20ティアのロイヤル限定報酬トラックを一挙に解放＋パスXP+300！',
-    amount: 400,
+    name: 'シーズン1 ロイヤルパス',
+    shortDesc: '全20ティアのロイヤル限定報酬トラックを完全解放＋パスXP+300＆最高級資材',
+    amount: 50000,
     mode: 'payment',
-    badge: 'ロイヤルパス',
+    badge: '最上位パス',
     accent: 'amber',
-    icon: '🎖️',
+    icon: 'PASS',
     rewardSummary: [
       'シーズン1 ロイヤルパス有料トラック完全解放',
       '即座に ロイヤルパスXP +300（3ティア分）',
-      '20,000 G & 精錬強化石 ×80',
-      '限定称号「ロイヤルチャレンジャー」',
+      '1,000,000 G & 精錬強化石 ×3,000 & 欠片 ×1,000',
+      'カジノコイン ×150,000 & 限定称号「ロイヤルチャレンジャー」',
     ],
     rewards: {
-      gold: 20000,
-      stones: 80,
+      gold: 1000000,
+      stones: 3000,
+      equipShards: 1000,
+      casinoCoins: 150000,
       unlockTitle: 'ロイヤルチャレンジャー',
       unlockRoyalPass: true,
     },
@@ -250,7 +251,7 @@ export function getBillingProductById(productId: string): BillingProductDefiniti
 
 /**
  * Validates that a KaroPay API base or checkout URL uses HTTPS on an allowed KaroPay host.
- * Protects against SSRF and unsafe redirect URLs.
+ * Protects against unsafe redirect URLs.
  */
 export function resolveSafeKaroPayBaseUrl(rawBase?: string | null): string {
   const candidate = String(rawBase || '').trim() || KAROPAY_DEFAULT_API_BASE;
@@ -294,10 +295,6 @@ export interface KaroPayCheckoutSessionPayload {
 
 /**
  * Verifies a KaroPay Checkout Session against our authoritative local order record.
- * Matches KaroPay official verification checklist:
- *  1) status === 'paid'
- *  2) session.amount === order.amount
- *  3) session.clientReferenceId === order.orderId
  */
 export function verifyKaroPaySessionAgainstOrder(
   order: Pick<BillingOrderRecord, 'orderId' | 'amount' | 'sessionId'>,
@@ -381,15 +378,14 @@ export function applyBillingRewardsToPlayer(
     claimedFreeTiers: [],
     claimedRoyalTiers: [],
   };
-  const nextRoyalPass =
-    r.unlockRoyalPass || r.vipPass
-      ? {
-          ...existingRp,
-          unlockedRoyal: true,
-          unlockedAt: existingRp.unlockedAt || nowIso,
-          xp: Math.min(2000, existingRp.xp + (product.id === 'royal_pass_s1' ? 300 : 0)),
-        }
-      : player.royalPass;
+  const nextRoyalPass = r.unlockRoyalPass
+    ? {
+        ...existingRp,
+        unlockedRoyal: true,
+        unlockedAt: existingRp.unlockedAt || nowIso,
+        xp: Math.min(2000, existingRp.xp + (product.id === 'royal_pass_s1' ? 300 : 0)),
+      }
+    : player.royalPass;
 
   const updatedPlayer: PlayerState = {
     ...player,
@@ -409,7 +405,7 @@ export function applyBillingRewardsToPlayer(
   return {
     updatedPlayer,
     applied: true,
-    summaryText: `「${product.name}」の特典（${product.rewardSummary.slice(0, 3).join(' / ')}）を受け取りました！`,
+    summaryText: `「${product.name}」の特典（${product.rewardSummary.slice(0, 3).join(' / ')}）を受け取りました。`,
   };
 }
 
@@ -421,10 +417,31 @@ export function applyVipRewardBonus(
   return Math.round(baseValue * (1 + bonusPct / 100));
 }
 
-// --- Casino Coin -> KaroPay Balance Cashout ---
-export const CASINO_KAROPAY_COINS_PER_DOLLAR = 100;
-export const CASINO_KAROPAY_MIN_COINS = 500; // $5 minimum
-export const CASINO_KAROPAY_MAX_COINS = 50000; // $500 maximum per request
+// --- Casino Coin -> KaroPay Balance Cashout (50:50 Break-Even Calibrated) ---
+// Pack benchmark: $1,000 pack grants 10,000 coins; base cashout at 20 coins = $1 returns $500 (exact 50:50 break-even).
+export const CASINO_KAROPAY_COINS_PER_DOLLAR = 20;
+export const CASINO_KAROPAY_MIN_COINS = 1000; // $50 base minimum
+export const CASINO_KAROPAY_MAX_COINS = 200000; // $10,000 base maximum per request
+export const CASINO_BREAK_EVEN_TARGET_RATIO = 0.5; // 50% revenue-to-payout break-even target
+
+export interface BreakEvenCashoutContext {
+  totalRevenueDollars?: number;
+  totalCashedOutDollars?: number;
+  playerSpentCoins?: number;
+  playerWonCoins?: number;
+}
+
+export interface BreakEvenCashoutQuote {
+  coinAmount: number;
+  baseDollars: number;
+  karopayDollars: number;
+  effectiveCoinsPerDollar: number;
+  serverBalanceFactor: number;
+  consumptionFactor: number;
+  effectiveMultiplier: number;
+  projectedPayoutRatioPct: number;
+  statusLabel: string;
+}
 
 export interface CasinoCashoutRequest {
   cashoutId: string;
@@ -432,6 +449,8 @@ export interface CasinoCashoutRequest {
   karopayRecipient: string;
   coinAmount: number;
   karopayDollars: number;
+  effectiveCoinsPerDollar?: number;
+  breakEvenMultiplier?: number;
   status: 'pending' | 'paid' | 'rejected';
   transferId: string | null;
   adminNote: string | null;
@@ -444,13 +463,92 @@ export function calculateKaroPayCashoutDollars(coinAmount: number): number {
   return Math.floor(safe / CASINO_KAROPAY_COINS_PER_DOLLAR);
 }
 
+/**
+ * Computes a revenue- and consumption-balanced ("ごぶごぶ" ~50:50) KaroPay cashout quote.
+ * - Keeps overall KaroPay payouts aligned near 50% of billing revenue (preventing deficit).
+ * - Rewards players who actively wager/consume coins inside the casino vs. immediate cashout.
+ */
+export function computeBreakEvenCashoutQuote(
+  coinAmountRaw: number,
+  context: BreakEvenCashoutContext = {}
+): BreakEvenCashoutQuote {
+  const coinAmount = Math.max(0, Math.floor(Number(coinAmountRaw) || 0));
+  const baseDollars = calculateKaroPayCashoutDollars(coinAmount);
+  if (coinAmount <= 0 || baseDollars <= 0) {
+    return {
+      coinAmount: 0,
+      baseDollars: 0,
+      karopayDollars: 0,
+      effectiveCoinsPerDollar: CASINO_KAROPAY_COINS_PER_DOLLAR,
+      serverBalanceFactor: 1,
+      consumptionFactor: 1,
+      effectiveMultiplier: 1,
+      projectedPayoutRatioPct: 0,
+      statusLabel: '標準バランス（ごぶごぶ適正）',
+    };
+  }
+
+  const revenueDollars = Math.max(0, Number(context.totalRevenueDollars) || 0);
+  const cashedOutDollars = Math.max(0, Number(context.totalCashedOutDollars) || 0);
+  // Seed baseline pool of $2,000 so initial server state evaluates smoothly at standard 50% balance
+  const effectivePoolDollars = Math.max(2000, revenueDollars);
+  const projectedPayoutRatio = (cashedOutDollars + baseDollars) / effectivePoolDollars;
+
+  const serverBalanceFactor =
+    projectedPayoutRatio <= CASINO_BREAK_EVEN_TARGET_RATIO
+      ? 1
+      : Math.max(0.55, Math.min(1, CASINO_BREAK_EVEN_TARGET_RATIO / projectedPayoutRatio));
+
+  const playerSpentCoins = Math.max(0, Math.floor(Number(context.playerSpentCoins) || 0));
+  const playRatio = Math.min(1, playerSpentCoins / Math.max(1, coinAmount));
+  // Active play (spent >= cashout amount) receives full 1.0x; unplayed immediate cashout scales to 0.70x
+  const consumptionFactor = Number((0.7 + 0.3 * playRatio).toFixed(4));
+
+  const effectiveMultiplier = Math.max(
+    0.5,
+    Math.min(1, Number((serverBalanceFactor * consumptionFactor).toFixed(4)))
+  );
+  const karopayDollars = Math.max(1, Math.floor(baseDollars * effectiveMultiplier));
+  const effectiveCoinsPerDollar = Number(
+    (CASINO_KAROPAY_COINS_PER_DOLLAR / effectiveMultiplier).toFixed(1)
+  );
+  const projectedPayoutRatioPct = Number(
+    (((cashedOutDollars + karopayDollars) / effectivePoolDollars) * 100).toFixed(1)
+  );
+
+  let statusLabel = '標準バランス（ごぶごぶ適正）';
+  if (serverBalanceFactor < 0.99 && consumptionFactor < 0.99) {
+    statusLabel = '収益・消費バランス連動調整中';
+  } else if (serverBalanceFactor < 0.99) {
+    statusLabel = '全体収益バランス調整中';
+  } else if (consumptionFactor < 0.99) {
+    statusLabel = 'プレイ消費バランス調整中';
+  }
+
+  return {
+    coinAmount,
+    baseDollars,
+    karopayDollars,
+    effectiveCoinsPerDollar,
+    serverBalanceFactor: Number(serverBalanceFactor.toFixed(4)),
+    consumptionFactor,
+    effectiveMultiplier,
+    projectedPayoutRatioPct,
+    statusLabel,
+  };
+}
+
 export function validateCasinoCashoutInput(
   coinAmountRaw: unknown,
-  recipientRaw: unknown
+  recipientRaw: unknown,
+  context: BreakEvenCashoutContext = {}
 ): {
   valid: boolean;
   coinAmount: number;
   karopayDollars: number;
+  effectiveCoinsPerDollar: number;
+  breakEvenMultiplier: number;
+  statusLabel: string;
   karopayRecipient: string;
   error?: string;
 } {
@@ -464,8 +562,11 @@ export function validateCasinoCashoutInput(
       valid: false,
       coinAmount: 0,
       karopayDollars: 0,
+      effectiveCoinsPerDollar: CASINO_KAROPAY_COINS_PER_DOLLAR,
+      breakEvenMultiplier: 1,
+      statusLabel: '標準バランス（ごぶごぶ適正）',
       karopayRecipient,
-      error: `最低換金額は ${CASINO_KAROPAY_MIN_COINS.toLocaleString()} コイン（$${
+      error: `最低換金額は ${CASINO_KAROPAY_MIN_COINS.toLocaleString()} コイン（基準 $${
         CASINO_KAROPAY_MIN_COINS / CASINO_KAROPAY_COINS_PER_DOLLAR
       }）からです。`,
     };
@@ -475,8 +576,11 @@ export function validateCasinoCashoutInput(
       valid: false,
       coinAmount: 0,
       karopayDollars: 0,
+      effectiveCoinsPerDollar: CASINO_KAROPAY_COINS_PER_DOLLAR,
+      breakEvenMultiplier: 1,
+      statusLabel: '標準バランス（ごぶごぶ適正）',
       karopayRecipient,
-      error: `1回あたりの上限は ${CASINO_KAROPAY_MAX_COINS.toLocaleString()} コイン（$${
+      error: `1回あたりの上限は ${CASINO_KAROPAY_MAX_COINS.toLocaleString()} コイン（基準 $${
         CASINO_KAROPAY_MAX_COINS / CASINO_KAROPAY_COINS_PER_DOLLAR
       }）までです。`,
     };
@@ -486,6 +590,9 @@ export function validateCasinoCashoutInput(
       valid: false,
       coinAmount: 0,
       karopayDollars: 0,
+      effectiveCoinsPerDollar: CASINO_KAROPAY_COINS_PER_DOLLAR,
+      breakEvenMultiplier: 1,
+      statusLabel: '標準バランス（ごぶごぶ適正）',
       karopayRecipient,
       error: `${CASINO_KAROPAY_COINS_PER_DOLLAR} コイン単位で指定してください。`,
     };
@@ -495,6 +602,9 @@ export function validateCasinoCashoutInput(
       valid: false,
       coinAmount: 0,
       karopayDollars: 0,
+      effectiveCoinsPerDollar: CASINO_KAROPAY_COINS_PER_DOLLAR,
+      breakEvenMultiplier: 1,
+      statusLabel: '標準バランス（ごぶごぶ適正）',
       karopayRecipient,
       error: 'KaroPayの受取アカウント名・IDを2〜48文字で入力してください。',
     };
@@ -504,15 +614,22 @@ export function validateCasinoCashoutInput(
       valid: false,
       coinAmount: 0,
       karopayDollars: 0,
+      effectiveCoinsPerDollar: CASINO_KAROPAY_COINS_PER_DOLLAR,
+      breakEvenMultiplier: 1,
+      statusLabel: '標準バランス（ごぶごぶ適正）',
       karopayRecipient,
       error: 'KaroPayアカウント名・IDは半角英数字と _ . - @ のみ使用できます。',
     };
   }
 
+  const quote = computeBreakEvenCashoutQuote(coinAmount, context);
   return {
     valid: true,
     coinAmount,
-    karopayDollars: calculateKaroPayCashoutDollars(coinAmount),
+    karopayDollars: quote.karopayDollars,
+    effectiveCoinsPerDollar: quote.effectiveCoinsPerDollar,
+    breakEvenMultiplier: quote.effectiveMultiplier,
+    statusLabel: quote.statusLabel,
     karopayRecipient,
   };
 }

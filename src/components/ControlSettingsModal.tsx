@@ -197,7 +197,7 @@ export const ControlSettingsModal: React.FC<ControlSettingsModalProps> = ({
         <div className="flex items-center justify-between gap-3 border-b border-slate-800 px-4 py-3 bg-slate-900/95 shrink-0">
           <div className="min-w-0">
             <h2 className="text-sm sm:text-base font-extrabold text-white truncate">
-              ⚙️ 操作・初期設定カスタマイズ
+              操作・初期設定カスタマイズ
             </h2>
             <p className="text-[11px] text-slate-400 truncate">
               スマホのボタンサイズ・配置・透明度や、PCのキー配置・カメラ感度を自由に設定（自動保存）
@@ -232,7 +232,7 @@ export const ControlSettingsModal: React.FC<ControlSettingsModalProps> = ({
                 : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
             }`}
           >
-            📱 スマホ操作・サイズ調整
+            スマホ操作・サイズ調整
           </button>
           <button
             type="button"
@@ -247,7 +247,7 @@ export const ControlSettingsModal: React.FC<ControlSettingsModalProps> = ({
                 : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
             }`}
           >
-            ⌨️ PC操作・キー設定
+            PC操作・キー設定
           </button>
         </div>
 
@@ -256,7 +256,7 @@ export const ControlSettingsModal: React.FC<ControlSettingsModalProps> = ({
           {/* Common Startup Defaults */}
           <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-3">
             <div className="text-xs font-extrabold text-amber-300 mb-2">
-              🚀 起動時の初期レイアウト・画質プリセット
+              起動時の初期レイアウト・画質プリセット
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
@@ -332,7 +332,7 @@ export const ControlSettingsModal: React.FC<ControlSettingsModalProps> = ({
               {/* Mobile Quick Presets */}
               <section className="space-y-2">
                 <div className="text-xs font-extrabold text-sky-300">
-                  ✨ スマホ向けクイックプリセット
+                  スマホ向けクイックプリセット
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   {MOBILE_CONTROL_PRESETS.map((preset) => (
@@ -361,7 +361,7 @@ export const ControlSettingsModal: React.FC<ControlSettingsModalProps> = ({
               <section className="rounded-xl border border-sky-500/40 bg-slate-900/95 p-3">
                 <div className="flex items-center justify-between gap-2 mb-2">
                   <span className="text-xs font-extrabold text-sky-200">
-                    👀 リアルタイム配置・サイズプレビュー
+                    リアルタイム配置・サイズプレビュー
                   </span>
                   <span className="text-[11px] text-slate-400 font-mono tabular-nums">
                     {mobile.handedness === 'left' ? '左手攻撃 (反転)' : '右手攻撃 (標準)'} · 透明度{' '}
@@ -463,7 +463,7 @@ export const ControlSettingsModal: React.FC<ControlSettingsModalProps> = ({
                               height: `${pvActH}px`,
                             }}
                           >
-                            🎯
+                            狙
                           </div>
                         )}
                         <div
@@ -578,7 +578,7 @@ export const ControlSettingsModal: React.FC<ControlSettingsModalProps> = ({
               <section className="rounded-xl border border-slate-800 bg-slate-900/75 p-3 space-y-3">
                 <div>
                   <div className="text-xs font-extrabold text-slate-200 mb-1.5">
-                    ✋ 利き手レイアウト
+                    利き手レイアウト
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     <button
@@ -608,7 +608,7 @@ export const ControlSettingsModal: React.FC<ControlSettingsModalProps> = ({
 
                 <div>
                   <div className="text-xs font-extrabold text-slate-200 mb-1.5">
-                    🎛️ スマホ挙動・表示ボタンの個別ON/OFF
+                    スマホ挙動・表示ボタンの個別ON/OFF
                   </div>
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                     {[
@@ -683,7 +683,7 @@ export const ControlSettingsModal: React.FC<ControlSettingsModalProps> = ({
               {/* PC Quick Presets */}
               <section className="space-y-2">
                 <div className="text-xs font-extrabold text-amber-300">
-                  ✨ PC向け操作プリセット
+                  PC向け操作プリセット
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   {PC_CONTROL_PRESETS.map((preset) => (
@@ -712,7 +712,7 @@ export const ControlSettingsModal: React.FC<ControlSettingsModalProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div className="text-xs font-extrabold text-amber-200">
-                      ⌨️ キーバインド個別カスタマイズ
+                      キーバインド個別カスタマイズ
                     </div>
                     <div className="text-[11px] text-slate-400">
                       変更したいキーを押してから割り当てたいキーを入力（重複時は自動で入れ替え）

@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { Skull, Swords } from 'lucide-react';
 import {
   BOSS_GIMMICK_META,
   CALAMITY_BOSSES,
@@ -58,7 +59,7 @@ export const CalamityBossModal: React.FC<CalamityBossModalProps> = ({
         <div className="flex items-center justify-between gap-3 border-b border-slate-800 bg-slate-900 px-4 py-3">
           <div className="min-w-0">
             <h2 className="text-base sm:text-lg font-extrabold text-rose-300 flex items-center gap-2">
-              <span>💀</span>
+              <Skull className="w-5 h-5 shrink-0" />
               <span className="truncate">災厄ボス討伐録（全25種・カオスギミック搭載）</span>
             </h2>
             <p className="text-xs text-slate-400 mt-0.5">
@@ -139,7 +140,7 @@ export const CalamityBossModal: React.FC<CalamityBossModalProps> = ({
                           title={meta.shortDesc}
                           className="px-2 py-0.5 rounded border border-purple-500/40 bg-purple-950/50 text-purple-200 text-[11px] font-bold"
                         >
-                          {meta.icon} {meta.label}
+                          {meta.label}
                         </span>
                       );
                     })}
@@ -158,9 +159,10 @@ export const CalamityBossModal: React.FC<CalamityBossModalProps> = ({
                 <button
                   type="button"
                   onClick={() => onSummonBoss(boss)}
-                  className="min-h-[44px] w-full rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-extrabold text-xs sm:text-sm"
+                  className="min-h-[44px] w-full rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5"
                 >
-                  ⚔️ この災厄ボスを召喚して挑む
+                  <Swords className="w-4 h-4 shrink-0" />
+                  <span>この災厄ボスを召喚して挑む</span>
                 </button>
               </div>
             );

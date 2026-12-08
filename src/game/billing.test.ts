@@ -97,14 +97,15 @@ test('applyBillingRewardsToPlayer grants rewards idempotently and preserves high
   const initial = createInitialPlayerState();
   const starter = getBillingProductById('starter_pack')!;
   assert.ok(starter);
+  assert.equal(starter.amount, 500);
 
   const first = applyBillingRewardsToPlayer(initial, starter, 'aeth_order_0001');
   assert.equal(first.applied, true);
-  assert.equal(first.updatedPlayer.gold, initial.gold + 15000);
-  assert.equal(first.updatedPlayer.stones, initial.stones + 60);
+  assert.equal(first.updatedPlayer.gold, initial.gold + 45000);
+  assert.equal(first.updatedPlayer.stones, initial.stones + 150);
   assert.equal(
     first.updatedPlayer.combatItems?.item_hi_potion,
-    (initial.combatItems?.item_hi_potion || 0) + 15
+    (initial.combatItems?.item_hi_potion || 0) + 25
   );
 
   // Re-applying the same orderId must be a no-op
@@ -115,6 +116,9 @@ test('applyBillingRewardsToPlayer grants rewards idempotently and preserves high
   // Activate monthly VIP (+25%), then upgrade to Royal VIP (+35%)
   const monthlyVip = getBillingProductById('vip_monthly_pass')!;
   const royalVip = getBillingProductById('vip_royal_permanent')!;
+  assert.equal(monthlyVip.amount, 1000);
+  assert.equal(royalVip.amount, 15000);
+
   const afterMonthly = applyBillingRewardsToPlayer(
     first.updatedPlayer,
     monthlyVip,
@@ -124,6 +128,8 @@ test('applyBillingRewardsToPlayer grants rewards idempotently and preserves high
   assert.equal(afterMonthly.updatedPlayer.vipPass?.active, true);
   assert.equal(afterMonthly.updatedPlayer.vipPass?.goldBonusPct, 25);
   assert.equal(afterMonthly.updatedPlayer.vipPass?.subscriptionId, 'ksub_123');
+  // VIP passes must NOT auto-unlock the $50,000 Season 1 Royal Pass
+  assert.equal(Boolean(afterMonthly.updatedPlayer.royalPass?.unlockedRoyal), false);
 
   const afterRoyal = applyBillingRewardsToPlayer(
     afterMonthly.updatedPlayer,
@@ -133,6 +139,7 @@ test('applyBillingRewardsToPlayer grants rewards idempotently and preserves high
   assert.equal(afterRoyal.updatedPlayer.vipPass?.goldBonusPct, 35);
   assert.equal(afterRoyal.updatedPlayer.vipPass?.expBonusPct, 35);
   assert.ok(afterRoyal.updatedPlayer.unlockedTitles?.includes('ロイヤルVIP'));
+  assert.equal(Boolean(afterRoyal.updatedPlayer.royalPass?.unlockedRoyal), false);
 
   // Re-buying monthly VIP must not downgrade Royal VIP bonus
   const afterMonthlyAgain = applyBillingRewardsToPlayer(
@@ -151,8 +158,22 @@ test('applyVipRewardBonus scales positive rewards and leaves zero/unboosted unch
   assert.equal(applyVipRewardBonus(0, 35), 0);
 });
 
-test('BILLING_CATALOG products all have positive integer amounts and valid IDs', () => {
-  assert.ok(BILLING_CATALOG.length >= 6);
+test('BILLING_CATALOG products match updated KaroPay pricing and valid IDs', () => {
+  assert.ok(BILLING_CATALOG.length >= 7);
+  const expectedAmounts: Record<string, number> = {
+    starter_pack: 500,
+    refine_stone_pack: 750,
+    royal_casino_shard_pack: 1000,
+    starlight_legend_pack: 2500,
+    vip_monthly_pass: 1000,
+    vip_royal_permanent: 15000,
+    royal_pass_s1: 50000,
+  };
+  for (const [id, expected] of Object.entries(expectedAmounts)) {
+    const product = getBillingProductById(id);
+    assert.ok(product, `missing product ${id}`);
+    assert.equal(product!.amount, expected, `price mismatch for ${id}`);
+  }
   for (const product of BILLING_CATALOG) {
     assert.ok(Number.isInteger(product.amount) && product.amount > 0);
     assert.equal(getBillingProductById(product.id)?.id, product.id);

@@ -36,11 +36,13 @@ import {
 import {
   BILLING_CATALOG,
   BillingOrderRecord,
+  CASINO_BREAK_EVEN_TARGET_RATIO,
   CASINO_KAROPAY_COINS_PER_DOLLAR,
   CASINO_KAROPAY_MAX_COINS,
   CASINO_KAROPAY_MIN_COINS,
   CasinoCashoutRequest,
   KaroPayCheckoutSessionPayload,
+  computeBreakEvenCashoutQuote,
   getBillingProductById,
   isSafeKaroPayCheckoutUrl,
   resolveSafeKaroPayBaseUrl,
@@ -647,6 +649,93 @@ async function startServer() {
     res.setHeader('Content-Disposition', `attachment; filename="${ANDROID_APK_FILENAME}"`);
     res.setHeader('Cache-Control', 'no-cache');
     return res.sendFile(localApkPath);
+  });
+
+  const IOS_BUNDLE_ID = 'app.aetheriaonline.mmorpg';
+  const IOS_IPA_FILENAME = 'aetheria-online.ipa';
+  const resolveLocalIpaPath = (): string | null => {
+    const candidates = [
+      path.join(__dirname, 'public', 'downloads', IOS_IPA_FILENAME),
+      path.join(__dirname, 'dist', 'downloads', IOS_IPA_FILENAME),
+    ];
+    for (const candidate of candidates) {
+      try {
+        if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+          return candidate;
+        }
+      } catch {}
+    }
+    return null;
+  };
+
+  app.get('/api/ipa-info', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-cache');
+    const version = String(process.env.IOS_IPA_VERSION || '1.0.0').trim() || '1.0.0';
+    const localIpaPath = resolveLocalIpaPath();
+    if (localIpaPath) {
+      let fileSizeBytes: number | null = null;
+      try {
+        fileSizeBytes = fs.statSync(localIpaPath).size;
+      } catch {}
+      return res.json({
+        available: true,
+        source: 'local',
+        downloadUrl: `/downloads/${IOS_IPA_FILENAME}`,
+        fileName: IOS_IPA_FILENAME,
+        fileSizeBytes,
+        version,
+        bundleId: IOS_BUNDLE_ID,
+        displayMode: 'fullscreen',
+        orientation: 'landscape',
+      });
+    }
+    const rawExternalUrl = String(process.env.IOS_IPA_URL || '').trim();
+    let validExternalUrl: string | null = null;
+    if (rawExternalUrl) {
+      try {
+        const parsed = new URL(rawExternalUrl);
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+          validExternalUrl = parsed.toString();
+        }
+      } catch {}
+    }
+    if (validExternalUrl) {
+      return res.json({
+        available: true,
+        source: 'external',
+        downloadUrl: validExternalUrl,
+        fileName: IOS_IPA_FILENAME,
+        fileSizeBytes: null,
+        version,
+        bundleId: IOS_BUNDLE_ID,
+        displayMode: 'fullscreen',
+        orientation: 'landscape',
+      });
+    }
+    return res.json({
+      available: false,
+      source: 'none',
+      downloadUrl: null,
+      fileName: IOS_IPA_FILENAME,
+      fileSizeBytes: null,
+      version,
+      bundleId: IOS_BUNDLE_ID,
+      displayMode: 'fullscreen',
+      orientation: 'landscape',
+    });
+  });
+
+  app.get(`/downloads/${IOS_IPA_FILENAME}`, (_req, res) => {
+    const localIpaPath = resolveLocalIpaPath();
+    if (!localIpaPath) {
+      return res.status(404).json({
+        error: 'IPA file is not hosted on this server yet.',
+      });
+    }
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Disposition', `attachment; filename="${IOS_IPA_FILENAME}"`);
+    res.setHeader('Cache-Control', 'no-cache');
+    return res.sendFile(localIpaPath);
   });
 
   app.get('/api/rankings/boss-rush', (_req, res) => {
@@ -1406,13 +1495,38 @@ async function startServer() {
     }
   };
 
-  // Public read-only live ops status (announcement banner & cashout rate)
+  const computeServerEconomyTotals = () => {
+    let totalRevenueDollars = 0;
+    for (const o of billingOrders.values()) {
+      if (o.status === 'paid' || o.fulfilled) {
+        totalRevenueDollars += Number(o.amount) || 0;
+      }
+    }
+    let totalCashedOutDollars = 0;
+    for (const c of casinoCashouts.values()) {
+      if (c.status === 'paid' || c.status === 'pending') {
+        totalCashedOutDollars += Number(c.karopayDollars) || 0;
+      }
+    }
+    return { totalRevenueDollars, totalCashedOutDollars };
+  };
+
+  // Public read-only live ops status (announcement banner & live break-even cashout rate; NEVER leaks revenue figures)
   app.get('/api/ops/status', (_req, res) => {
     res.setHeader('Cache-Control', 'no-cache');
+    const totals = computeServerEconomyTotals();
+    const refQuote = computeBreakEvenCashoutQuote(CASINO_KAROPAY_MIN_COINS, {
+      totalRevenueDollars: totals.totalRevenueDollars,
+      totalCashedOutDollars: totals.totalCashedOutDollars,
+      playerSpentCoins: CASINO_KAROPAY_MIN_COINS,
+    });
     res.json({
       announcement: opsConfig.announcement,
       cashoutEnabled: opsConfig.cashoutEnabled,
       cashoutRateCoinsPerDollar: CASINO_KAROPAY_COINS_PER_DOLLAR,
+      effectiveCoinsPerDollar: refQuote.effectiveCoinsPerDollar,
+      serverBalanceFactor: refQuote.serverBalanceFactor,
+      cashoutStatusLabel: refQuote.statusLabel,
       minCoins: CASINO_KAROPAY_MIN_COINS,
       maxCoins: CASINO_KAROPAY_MAX_COINS,
       updatedAt: opsConfig.updatedAt,
@@ -1447,9 +1561,18 @@ async function startServer() {
         error: '現在、カジノコインのKaroPay換金受付は運営により一時停止されています。',
       });
     }
+    const totals = computeServerEconomyTotals();
+    const rawSpent = Math.max(0, Math.min(100_000_000, Math.floor(Number(req.body?.playerSpentCoins) || 0)));
+    const rawWon = Math.max(0, Math.min(100_000_000, Math.floor(Number(req.body?.playerWonCoins) || 0)));
     const validation = validateCasinoCashoutInput(
       req.body?.coinAmount,
-      req.body?.karopayRecipient
+      req.body?.karopayRecipient,
+      {
+        totalRevenueDollars: totals.totalRevenueDollars,
+        totalCashedOutDollars: totals.totalCashedOutDollars,
+        playerSpentCoins: rawSpent,
+        playerWonCoins: rawWon,
+      }
     );
     if (!validation.valid) {
       return res.status(400).json({ ok: false, error: validation.error });
@@ -1467,6 +1590,8 @@ async function startServer() {
       karopayRecipient: validation.karopayRecipient,
       coinAmount: validation.coinAmount,
       karopayDollars: validation.karopayDollars,
+      effectiveCoinsPerDollar: validation.effectiveCoinsPerDollar,
+      breakEvenMultiplier: validation.breakEvenMultiplier,
       status: 'pending',
       transferId: null,
       adminNote: null,
@@ -1585,6 +1710,15 @@ async function startServer() {
         pendingCount: pendingCashouts.length,
         pendingDollars: pendingCashouts.reduce((s, c) => s + c.karopayDollars, 0),
         paidDollars: paidCashouts.reduce((s, c) => s + c.karopayDollars, 0),
+        payoutRatioPct: Number(
+          (
+            ((pendingCashouts.reduce((s, c) => s + c.karopayDollars, 0) +
+              paidCashouts.reduce((s, c) => s + c.karopayDollars, 0)) /
+              Math.max(1, totalRevenueDollars || 2000)) *
+            100
+          ).toFixed(1)
+        ),
+        targetBreakEvenPct: Math.round(CASINO_BREAK_EVEN_TARGET_RATIO * 100),
       },
       securityMetrics,
       opsConfig,

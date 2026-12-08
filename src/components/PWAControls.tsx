@@ -15,6 +15,18 @@ interface ApkInfoResponse {
   orientation: string;
 }
 
+interface IpaInfoResponse {
+  available: boolean;
+  source: 'local' | 'external' | 'none';
+  downloadUrl: string | null;
+  fileName: string;
+  fileSizeBytes: number | null;
+  version: string;
+  bundleId: string;
+  displayMode: string;
+  orientation: string;
+}
+
 interface PWAInstallButtonProps {
   compact?: boolean;
   cloudSlots?: CloudSaveSlotSummary[];
@@ -44,14 +56,17 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
     enterLandscapeFullscreen,
   } = usePWAInstall();
   const [showModal, setShowModal] = useState(false);
-  const [activeTab, setActiveTab] = useState<'install' | 'apk' | 'qr' | 'migration'>('install');
-  const [qrMode, setQrMode] = useState<'app' | 'apk'>('app');
+  const [activeTab, setActiveTab] = useState<'install' | 'apk' | 'ipa' | 'qr' | 'migration'>('install');
+  const [qrMode, setQrMode] = useState<'app' | 'apk' | 'ipa'>('app');
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [importStatus, setImportStatus] = useState<string | null>(null);
   const [feedbackNotice, setFeedbackNotice] = useState<string | null>(null);
   const [apkInfo, setApkInfo] = useState<ApkInfoResponse | null>(null);
   const [apkLoading, setApkLoading] = useState(false);
   const [apkError, setApkError] = useState<string | null>(null);
+  const [ipaInfo, setIpaInfo] = useState<IpaInfoResponse | null>(null);
+  const [ipaLoading, setIpaLoading] = useState(false);
+  const [ipaError, setIpaError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
@@ -64,11 +79,21 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
         : `${currentOrigin}${apkInfo.downloadUrl}`
       : null;
 
+  const resolvedIpaDownloadUrl =
+    ipaInfo?.available && ipaInfo.downloadUrl
+      ? ipaInfo.downloadUrl.startsWith('http')
+        ? ipaInfo.downloadUrl
+        : `${currentOrigin}${ipaInfo.downloadUrl}`
+      : null;
+
   useEffect(() => {
     if (!showModal) return;
     let cancelled = false;
     setApkLoading(true);
     setApkError(null);
+    setIpaLoading(true);
+    setIpaError(null);
+
     fetch('/api/apk-info', { cache: 'no-store' })
       .then((res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -89,6 +114,28 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
           setApkLoading(false);
         }
       });
+
+    fetch('/api/ipa-info', { cache: 'no-store' })
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      })
+      .then((data: IpaInfoResponse) => {
+        if (!cancelled) {
+          setIpaInfo(data);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setIpaError('IPA配信情報の確認に失敗しました（オフライン中またはサーバー未応答）');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIpaLoading(false);
+        }
+      });
+
     return () => {
       cancelled = true;
     };
@@ -97,7 +144,11 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   useEffect(() => {
     if (!showModal || activeTab !== 'qr') return;
     const targetUrl =
-      qrMode === 'apk' && resolvedApkDownloadUrl ? resolvedApkDownloadUrl : currentUrl;
+      qrMode === 'apk' && resolvedApkDownloadUrl
+        ? resolvedApkDownloadUrl
+        : qrMode === 'ipa' && resolvedIpaDownloadUrl
+        ? resolvedIpaDownloadUrl
+        : currentUrl;
     if (!targetUrl) return;
     QRCode.toDataURL(targetUrl, {
       width: 240,
@@ -109,7 +160,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
     })
       .then((url) => setQrDataUrl(url))
       .catch(() => {});
-  }, [showModal, activeTab, qrMode, currentUrl, resolvedApkDownloadUrl]);
+  }, [showModal, activeTab, qrMode, currentUrl, resolvedApkDownloadUrl, resolvedIpaDownloadUrl]);
 
   const showTemporaryNotice = (message: string) => {
     setFeedbackNotice(message);
@@ -167,13 +218,48 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
     }
   };
 
+  const handleDownloadCapacitorConfig = () => {
+    try {
+      const capObj = {
+        appId: ipaInfo?.bundleId || 'app.aetheriaonline.mmorpg',
+        appName: 'Aetheria Online',
+        webDir: 'dist',
+        backgroundColor: '#0a1024',
+        server: {
+          url: currentOrigin || undefined,
+          iosScheme: 'aetheria',
+        },
+        ios: {
+          contentInset: 'never',
+          allowsLinkPreview: false,
+          scrollEnabled: false,
+          backgroundColor: '#0a1024',
+        },
+      };
+      const blob = new Blob([JSON.stringify(capObj, null, 2)], {
+        type: 'application/json',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'capacitor.config.json';
+      a.click();
+      URL.revokeObjectURL(url);
+      showTemporaryNotice('iOS IPAビルド用の capacitor.config.json をダウンロードしました');
+    } catch {
+      showTemporaryNotice('iOS設定ファイルの生成に失敗しました');
+    }
+  };
+
   const handleExportOfflineSave = () => {
     try {
       const exportPayload = {
-        version: 1,
+        version: 2,
         exportedAt: new Date().toISOString(),
         cloudSlots,
         localStorageSnapshot: {
+          autosave: localStorage.getItem('aetheria_autosave_v2'),
+          saveSlotsV2: localStorage.getItem('aetheria_local_save_slots_v2'),
           saveSlots: localStorage.getItem('aetheria_local_save_slots_v1'),
           journal: localStorage.getItem('aetheria_adventure_journal_v1'),
           graphics: localStorage.getItem('aetheria_graphics_quality_v1'),
@@ -233,7 +319,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
           setShowModal(true);
         }}
         className={baseButtonClass}
-        title="スマホへのアプリ導入（PWA/WebAPK）・Android APKダウンロード・QRコード・セーブ移行"
+        title="スマホへのアプリ導入（PWA/WebAPK）・Android APK / iOS IPAダウンロード・QRコード・セーブ移行"
       >
         <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
           <path
@@ -243,14 +329,14 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
             d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M7 10l5 5m0 0l5-5m-5 5V3"
           />
         </svg>
-        <span>{compact ? 'アプリ・APK' : 'スマホアプリ・APK導入'}</span>
+        <span>{compact ? 'アプリ・APK/IPA' : 'スマホアプリ・APK / IPA導入'}</span>
       </button>
 
       {showModal && (
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="スマホアプリ導入・Android APKダウンロード"
+          aria-label="スマホアプリ導入・Android APK / iOS IPAダウンロード"
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-3 sm:p-4 pointer-events-auto"
           onClick={() => setShowModal(false)}
         >
@@ -261,10 +347,10 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
             <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-3 mb-4">
               <div className="min-w-0">
                 <h3 className="text-base font-bold text-amber-300 truncate">
-                  スマホアプリ導入・Android APKダウンロード
+                  スマホアプリ導入・Android APK / iOS IPA
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5 truncate">
-                  横画面優先フルスクリーン · Android WebAPK / APKビルド対応 · iPhone対応
+                  横画面優先フルスクリーン · Android APK · iOS IPA アーカイブ対応
                 </p>
               </div>
               <button
@@ -280,12 +366,13 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
             <div
               role="tablist"
               aria-label="スマホ導入メニュー"
-              className="grid grid-cols-2 sm:grid-cols-4 gap-1 mb-4 bg-slate-950 p-1 rounded-xl border border-slate-800"
+              className="grid grid-cols-3 sm:grid-cols-5 gap-1 mb-4 bg-slate-950 p-1 rounded-xl border border-slate-800"
             >
               {(
                 [
                   { id: 'install', label: '即時導入' },
                   { id: 'apk', label: 'Android APK' },
+                  { id: 'ipa', label: 'iOS IPA' },
                   { id: 'qr', label: 'QRコード' },
                   { id: 'migration', label: 'セーブ移行' },
                 ] as const
@@ -477,11 +564,87 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
               </div>
             )}
 
+            {/* Tab 2.5: iOS IPA (iOS Application Archive) */}
+            {activeTab === 'ipa' && (
+              <div className="space-y-4 text-sm text-slate-200 leading-relaxed">
+                {ipaLoading ? (
+                  <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-4 text-xs text-slate-300">
+                    iOS IPA 配信ステータスを確認中...
+                  </div>
+                ) : ipaError ? (
+                  <div className="rounded-xl border border-rose-500/40 bg-rose-950/40 p-3.5 text-xs text-rose-200">
+                    {ipaError}
+                  </div>
+                ) : resolvedIpaDownloadUrl ? (
+                  <div className="rounded-xl border border-emerald-500/50 bg-emerald-950/30 p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-bold text-emerald-300">iOS IPA アーカイブ配信中</span>
+                      <span className="font-mono text-slate-300 tabular-nums">
+                        v{ipaInfo?.version || '1.0.0'}
+                        {ipaInfo?.fileSizeBytes ? ` · ${formatFileSize(ipaInfo.fileSizeBytes)}` : ''}
+                      </span>
+                    </div>
+                    <a
+                      href={resolvedIpaDownloadUrl}
+                      download={ipaInfo?.fileName || 'aetheria-online.ipa'}
+                      data-testid="direct-ipa-download-link"
+                      className="flex w-full min-h-[48px] items-center justify-center rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 px-4 py-3 text-sm font-extrabold transition shadow-lg whitespace-nowrap"
+                    >
+                      iOS IPA（.ipa）を直接ダウンロード
+                    </a>
+                    <p className="text-[11px] text-slate-300">
+                      ダウンロードした <span className="font-mono text-slate-100">.ipa</span> は、AltStore / SideStore / Sideloadly または Apple Configurator 経由で iPhone / iPad へインストールできます。
+                    </p>
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-slate-800 bg-slate-950/90 p-3.5 space-y-2 text-xs text-slate-300">
+                    <div className="font-bold text-amber-300">
+                      iOS Application Archive（.ipa）自動ビルド構成済み
+                    </div>
+                    <p>
+                      Bundle ID <code className="font-mono text-sky-300">{ipaInfo?.bundleId || 'app.aetheriaonline.mmorpg'}</code>・横画面フルスクリーン設定済みの Capacitor iOS 構成・<code className="font-mono text-sky-300">ios/ExportOptions.plist</code>・macOS GitHub Actions ワークフロー（<code className="font-mono text-slate-100">Build iOS IPA</code>）を実装済みです。
+                    </p>
+                    <p>
+                      ビルド済みの <code className="font-mono text-slate-100">aetheria-online.ipa</code> を配置するか環境変数 <code className="font-mono text-sky-300">IOS_IPA_URL</code> を設定すると、この画面から直接ダウンロードできるようになります。
+                    </p>
+                  </div>
+                )}
+
+                <div className="border-t border-slate-800 pt-3.5 space-y-2.5 text-xs text-slate-300">
+                  <div className="font-bold text-sky-300">
+                    方法1: GitHub Actions（macOS ランナー）でワンクリック IPA 生成
+                  </div>
+                  <ol className="list-decimal list-inside space-y-1">
+                    <li>GitHub の Actions タブから <strong>Build iOS IPA</strong> を実行します。</li>
+                    <li>Apple 証明書シークレットがある場合は署名済み IPA、未設定でも AltStore / Sideloadly 対応の無署名 <span className="font-mono text-slate-100">aetheria-online.ipa</span> が自動生成されます。</li>
+                    <li>生成された Artifact（<span className="font-mono text-slate-100">aetheria-ios-ipa</span>）をダウンロードして iPhone へ導入します。</li>
+                  </ol>
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyAppUrl()}
+                      className="min-h-[42px] px-3.5 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold transition cursor-pointer whitespace-nowrap"
+                    >
+                      公開URLをコピー
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="download-capacitor-config-btn"
+                      onClick={handleDownloadCapacitorConfig}
+                      className="min-h-[42px] px-3.5 py-2 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-bold transition cursor-pointer whitespace-nowrap"
+                    >
+                      iOS Capacitor設定をDL
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* Tab 3: QR Code */}
             {activeTab === 'qr' && (
               <div className="flex flex-col items-center space-y-4 text-center">
-                {resolvedApkDownloadUrl && (
-                  <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-slate-950 border border-slate-800">
+                {(resolvedApkDownloadUrl || resolvedIpaDownloadUrl) && (
+                  <div className="inline-flex flex-wrap items-center justify-center gap-1 p-1 rounded-lg bg-slate-950 border border-slate-800">
                     <button
                       type="button"
                       onClick={() => setQrMode('app')}
@@ -493,22 +656,39 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                     >
                       WebAPK / ゲーム起動用
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => setQrMode('apk')}
-                      className={`min-h-[36px] px-3 py-1 rounded-md text-xs font-bold cursor-pointer whitespace-nowrap ${
-                        qrMode === 'apk'
-                          ? 'bg-amber-500 text-slate-950'
-                          : 'text-slate-400 hover:text-slate-200'
-                      }`}
-                    >
-                      APK直接ダウンロード用
-                    </button>
+                    {resolvedApkDownloadUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setQrMode('apk')}
+                        className={`min-h-[36px] px-3 py-1 rounded-md text-xs font-bold cursor-pointer whitespace-nowrap ${
+                          qrMode === 'apk'
+                            ? 'bg-amber-500 text-slate-950'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        Android APK用
+                      </button>
+                    )}
+                    {resolvedIpaDownloadUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setQrMode('ipa')}
+                        className={`min-h-[36px] px-3 py-1 rounded-md text-xs font-bold cursor-pointer whitespace-nowrap ${
+                          qrMode === 'ipa'
+                            ? 'bg-emerald-500 text-slate-950'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        iOS IPA用
+                      </button>
+                    )}
                   </div>
                 )}
                 <p className="text-xs text-slate-300">
                   {qrMode === 'apk' && resolvedApkDownloadUrl
                     ? 'Androidスマホのカメラで読み取ると、配布用APKを直接ダウンロードできます。'
+                    : qrMode === 'ipa' && resolvedIpaDownloadUrl
+                    ? 'iPhoneのカメラで読み取ると、配布用IPAを直接ダウンロードできます。'
                     : 'スマホのカメラで読み取ってアクセスし、「即時導入」から横画面フルスクリーンアプリとして追加できます。'}
                 </p>
                 <div className="bg-white p-3 rounded-2xl shadow-xl border-4 border-amber-400/80">
@@ -525,7 +705,11 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                   )}
                 </div>
                 <div className="text-[11px] text-slate-400 font-mono break-all max-w-sm">
-                  {qrMode === 'apk' && resolvedApkDownloadUrl ? resolvedApkDownloadUrl : currentUrl}
+                  {qrMode === 'apk' && resolvedApkDownloadUrl
+                    ? resolvedApkDownloadUrl
+                    : qrMode === 'ipa' && resolvedIpaDownloadUrl
+                    ? resolvedIpaDownloadUrl
+                    : currentUrl}
                 </div>
               </div>
             )}

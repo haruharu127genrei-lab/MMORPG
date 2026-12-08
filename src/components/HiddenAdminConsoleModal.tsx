@@ -22,6 +22,8 @@ interface AdminOverviewData {
     pendingCount: number;
     pendingDollars: number;
     paidDollars: number;
+    payoutRatioPct?: number;
+    targetBreakEvenPct?: number;
   };
   securityMetrics: {
     rateLimitHits: number;
@@ -276,9 +278,8 @@ export const HiddenAdminConsoleModal: React.FC<HiddenAdminConsoleModalProps> = (
         {/* Header */}
         <div className="flex items-center justify-between gap-3 border-b border-slate-800 bg-slate-900 px-4 py-3">
           <div>
-            <h2 className="text-base sm:text-lg font-extrabold text-rose-300 flex items-center gap-2">
-              <span>🛡️</span>
-              <span>運営管理コンソール（管理者専用・非公開）</span>
+            <h2 className="text-base sm:text-lg font-extrabold text-rose-300">
+              運営管理コンソール（管理者専用・非公開）
             </h2>
             <p className="text-xs text-slate-400">
               通常プレイヤーUIには一切表示されません。すべての操作はサーバー認証・監査ログで保護されています。
@@ -408,12 +409,12 @@ export const HiddenAdminConsoleModal: React.FC<HiddenAdminConsoleModalProps> = (
                 </div>
               </div>
               <div className="rounded-xl border border-slate-800 bg-slate-900 p-3">
-                <div className="text-slate-400">未処理カジノ換金</div>
+                <div className="text-slate-400">未処理カジノ換金 / 還元率</div>
                 <div className="text-xl font-black text-rose-300 mt-0.5">
                   {overview.cashoutSummary.pendingCount} 件 (${overview.cashoutSummary.pendingDollars})
                 </div>
                 <div className="text-[11px] text-slate-400">
-                  送金済累計: ${overview.cashoutSummary.paidDollars}
+                  送金済: ${overview.cashoutSummary.paidDollars} / 還元比 {overview.cashoutSummary.payoutRatioPct ?? 0}% (目標{overview.cashoutSummary.targetBreakEvenPct ?? 50}%)
                 </div>
               </div>
               <div className="rounded-xl border border-slate-800 bg-slate-900 p-3">
@@ -437,10 +438,10 @@ export const HiddenAdminConsoleModal: React.FC<HiddenAdminConsoleModalProps> = (
             <div className="flex flex-wrap items-center gap-2 border-b border-slate-800 pb-2">
               {(
                 [
-                  { id: 'cashouts', label: `💳 カジノ→KaroPay換金 (${overview.cashoutSummary.pendingCount})` },
-                  { id: 'orders', label: `💎 課金注文 (${overview.recentOrders.length})` },
-                  { id: 'ops', label: '📢 お知らせ＆運用設定' },
-                  { id: 'audit', label: '🛡️ 監査ログ' },
+                  { id: 'cashouts', label: `カジノ→KaroPay換金 (${overview.cashoutSummary.pendingCount})` },
+                  { id: 'orders', label: `課金注文 (${overview.recentOrders.length})` },
+                  { id: 'ops', label: 'お知らせ＆運用設定' },
+                  { id: 'audit', label: '監査ログ' },
                 ] as const
               ).map((t) => (
                 <button
@@ -461,7 +462,7 @@ export const HiddenAdminConsoleModal: React.FC<HiddenAdminConsoleModalProps> = (
                 onClick={() => adminToken && fetchOverview(adminToken)}
                 className="ml-auto min-h-[40px] px-3 rounded-lg border border-slate-700 bg-slate-900 text-xs font-bold text-slate-200"
               >
-                🔄 再読込
+                再読込
               </button>
             </div>
 

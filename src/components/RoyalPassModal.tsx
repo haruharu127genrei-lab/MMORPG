@@ -1,4 +1,5 @@
 import React from 'react';
+import { Award, Crown, Gift, Lock } from 'lucide-react';
 import {
   ROYAL_PASS_MAX_TIER,
   ROYAL_PASS_SEASON_NAME,
@@ -48,7 +49,7 @@ export const RoyalPassModal: React.FC<RoyalPassModalProps> = ({
         <div className="flex items-center justify-between gap-3 border-b border-slate-800 bg-slate-900 px-4 py-3">
           <div className="min-w-0">
             <h2 className="text-base sm:text-lg font-extrabold text-amber-300 flex items-center gap-2">
-              <span>🎖️</span>
+              <Award className="w-5 h-5 shrink-0" />
               <span className="truncate">ロイヤルパス — {ROYAL_PASS_SEASON_NAME}</span>
             </h2>
             <p className="text-xs text-slate-400 mt-0.5">
@@ -95,22 +96,25 @@ export const RoyalPassModal: React.FC<RoyalPassModalProps> = ({
               <button
                 type="button"
                 onClick={onClaimAll}
-                className="min-h-[44px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs sm:text-sm"
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-xs sm:text-sm inline-flex items-center gap-1.5"
               >
-                🎁 受け取れる報酬を一括受取 ({claimableCount})
+                <Gift className="w-4 h-4 shrink-0" />
+                <span>受け取れる報酬を一括受取 ({claimableCount})</span>
               </button>
             )}
             {rp.unlockedRoyal ? (
-              <div className="min-h-[44px] inline-flex items-center px-3.5 rounded-xl border border-amber-400/60 bg-amber-500/20 text-amber-200 font-extrabold text-xs">
-                👑 ロイヤルパス解放済み
+              <div className="min-h-[44px] inline-flex items-center gap-1.5 px-3.5 rounded-xl border border-amber-400/60 bg-amber-500/20 text-amber-200 font-extrabold text-xs">
+                <Crown className="w-4 h-4 shrink-0" />
+                <span>ロイヤルパス解放済み</span>
               </div>
             ) : (
               <button
                 type="button"
                 onClick={onOpenRoyalPassPurchase}
-                className="min-h-[44px] px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs sm:text-sm"
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs sm:text-sm inline-flex items-center gap-1.5"
               >
-                👑 ロイヤルパスを解放する（KaroPay $400）
+                <Crown className="w-4 h-4 shrink-0" />
+                <span>ロイヤルパスを解放する（KaroPay $50,000）</span>
               </button>
             )}
           </div>
@@ -174,8 +178,9 @@ export const RoyalPassModal: React.FC<RoyalPassModalProps> = ({
                 {/* Royal Premium Track */}
                 <div className="rounded-lg border border-amber-500/40 bg-amber-950/20 px-3 py-2 flex items-center justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="text-[10px] font-bold text-amber-300">
-                      👑 ロイヤル限定報酬
+                    <div className="text-[10px] font-bold text-amber-300 inline-flex items-center gap-1">
+                      <Crown className="w-3 h-3 shrink-0" />
+                      <span>ロイヤル限定報酬</span>
                     </div>
                     <div className="text-xs font-semibold text-amber-100 mt-0.5">
                       {row.royalReward.label}
@@ -185,7 +190,7 @@ export const RoyalPassModal: React.FC<RoyalPassModalProps> = ({
                     type="button"
                     disabled={!canClaimRoyal}
                     onClick={() => onClaimReward(row.tier, 'royal')}
-                    className={`min-h-[38px] px-3 rounded-lg text-xs font-extrabold shrink-0 ${
+                    className={`min-h-[38px] px-3 rounded-lg text-xs font-extrabold shrink-0 inline-flex items-center gap-1 ${
                       royalClaimed
                         ? 'bg-slate-800 text-emerald-400 border border-emerald-500/30'
                         : canClaimRoyal
@@ -195,13 +200,18 @@ export const RoyalPassModal: React.FC<RoyalPassModalProps> = ({
                         : 'bg-slate-800 text-slate-500 cursor-not-allowed'
                     }`}
                   >
-                    {royalClaimed
-                      ? '受取済'
-                      : !rp.unlockedRoyal
-                      ? '🔒 要解放'
-                      : reached
-                      ? '受取'
-                      : '未到達'}
+                    {royalClaimed ? (
+                      '受取済'
+                    ) : !rp.unlockedRoyal ? (
+                      <>
+                        <Lock className="w-3 h-3 shrink-0" />
+                        <span>要解放</span>
+                      </>
+                    ) : reached ? (
+                      '受取'
+                    ) : (
+                      '未到達'
+                    )}
                   </button>
                 </div>
               </div>

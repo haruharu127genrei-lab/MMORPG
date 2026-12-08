@@ -229,6 +229,8 @@ export interface PlayerState {
   arenaWins?: number;
   arenaRank?: number;
   casinoCoins?: number;
+  casinoTotalSpentCoins?: number;
+  casinoTotalWonCoins?: number;
   lockedEquipmentIds?: string[];
   autoPotionEnabled?: boolean;
   discoveredLandmarkIds?: string[];
@@ -1846,6 +1848,8 @@ export const INITIAL_PLAYER_STATE: PlayerState = {
   arenaWins: 0,
   arenaRank: 1,
   casinoCoins: 100,
+  casinoTotalSpentCoins: 0,
+  casinoTotalWonCoins: 0,
   constellationState: { ...DEFAULT_CONSTELLATION_STATE, nodeRanks: {} },
   treasureHuntState: {
     ...DEFAULT_TREASURE_HUNT_STATE,
@@ -6137,6 +6141,8 @@ export function playCasinoSlot(
     updatedPlayer: {
       ...player,
       casinoCoins: nextCoins,
+      casinoTotalSpentCoins: (player.casinoTotalSpentCoins || 0) + bet,
+      casinoTotalWonCoins: (player.casinoTotalWonCoins || 0) + payout,
     },
     reels,
     payout,
@@ -6197,6 +6203,8 @@ export function playCasinoHighLow(
     updatedPlayer: {
       ...player,
       casinoCoins: owned - bet + payout,
+      casinoTotalSpentCoins: (player.casinoTotalSpentCoins || 0) + bet,
+      casinoTotalWonCoins: (player.casinoTotalWonCoins || 0) + payout,
     },
     nextCard,
     result,
@@ -6284,6 +6292,8 @@ export function playCasinoRoulette(
     updatedPlayer: {
       ...player,
       casinoCoins: owned - stake + payout,
+      casinoTotalSpentCoins: (player.casinoTotalSpentCoins || 0) + stake,
+      casinoTotalWonCoins: (player.casinoTotalWonCoins || 0) + payout,
     },
     pocket,
     color,

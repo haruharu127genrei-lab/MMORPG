@@ -67,7 +67,7 @@ export const ROYAL_PASS_TIERS: RoyalPassTierDefinition[] = Array.from(
 
     const royalReward: RoyalPassRewardItem = isFinal
       ? {
-          label: '👑 称号「星穹のロイヤル覇者」+ 150,000 G + 強化石×300 + コイン×2,000',
+          label: '称号「星穹のロイヤル覇者」+ 150,000 G + 強化石×300 + コイン×2,000',
           gold: 150000,
           stones: 300,
           equipShards: 120,
@@ -77,7 +77,7 @@ export const ROYAL_PASS_TIERS: RoyalPassTierDefinition[] = Array.from(
         }
       : isMilestone
       ? {
-          label: `💎 ${(tier * 3500).toLocaleString()} G + 強化石×${tier * 6} + 欠片×${tier * 3} + コイン×${tier * 45}`,
+          label: `${(tier * 3500).toLocaleString()} G + 強化石×${tier * 6} + 欠片×${tier * 3} + コイン×${tier * 45}`,
           gold: tier * 3500,
           stones: tier * 6,
           equipShards: tier * 3,
@@ -85,12 +85,12 @@ export const ROYAL_PASS_TIERS: RoyalPassTierDefinition[] = Array.from(
         }
       : tier % 2 === 0
       ? {
-          label: `👑 強化石×${20 + tier * 2} + カジノコイン×${120 + tier * 15}`,
+          label: `強化石×${20 + tier * 2} + カジノコイン×${120 + tier * 15}`,
           stones: 20 + tier * 2,
           casinoCoins: 120 + tier * 15,
         }
       : {
-          label: `👑 ${(5000 + tier * 900).toLocaleString()} G + 欠片×${10 + tier} + ギルドメダル×4`,
+          label: `${(5000 + tier * 900).toLocaleString()} G + 欠片×${10 + tier} + ギルドメダル×4`,
           gold: 5000 + tier * 900,
           equipShards: 10 + tier,
           guildMedals: 4,
@@ -118,17 +118,12 @@ export function createInitialRoyalPassState(): RoyalPassState {
 
 export function ensureRoyalPassState(player: PlayerState): RoyalPassState {
   const cur = player.royalPass;
-  const hasVipAutoUnlock = Boolean(player.vipPass?.active);
   if (!cur || cur.seasonId !== ROYAL_PASS_SEASON_ID) {
-    return {
-      ...createInitialRoyalPassState(),
-      unlockedRoyal: hasVipAutoUnlock,
-      unlockedAt: hasVipAutoUnlock ? new Date().toISOString() : null,
-    };
+    return createInitialRoyalPassState();
   }
   return {
     ...cur,
-    unlockedRoyal: cur.unlockedRoyal || hasVipAutoUnlock,
+    unlockedRoyal: Boolean(cur.unlockedRoyal),
     claimedFreeTiers: Array.isArray(cur.claimedFreeTiers) ? cur.claimedFreeTiers : [],
     claimedRoyalTiers: Array.isArray(cur.claimedRoyalTiers) ? cur.claimedRoyalTiers : [],
   };

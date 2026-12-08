@@ -29,11 +29,13 @@ import {
   incrementWeeklyMissionProgress,
 } from './weeklyMissions';
 import {
+  CASINO_BREAK_EVEN_TARGET_RATIO,
   CASINO_KAROPAY_COINS_PER_DOLLAR,
   CASINO_KAROPAY_MAX_COINS,
   CASINO_KAROPAY_MIN_COINS,
   applyBillingRewardsToPlayer,
   calculateKaroPayCashoutDollars,
+  computeBreakEvenCashoutQuote,
   getBillingProductById,
   validateCasinoCashoutInput,
 } from './billing';
@@ -152,27 +154,61 @@ test('Weekly Missions progress, ISO week key, and reward + Royal Pass XP grant',
   assert.equal(dupClaim.ok, false);
 });
 
-test('Casino Coin -> KaroPay balance cashout validation and conversion math', () => {
-  assert.equal(CASINO_KAROPAY_COINS_PER_DOLLAR, 100);
-  assert.equal(calculateKaroPayCashoutDollars(500), 5);
-  assert.equal(calculateKaroPayCashoutDollars(12500), 125);
+test('Casino Coin -> KaroPay 50:50 break-even cashout calibration and validation', () => {
+  assert.equal(CASINO_KAROPAY_COINS_PER_DOLLAR, 20);
+  assert.equal(CASINO_BREAK_EVEN_TARGET_RATIO, 0.5);
+  assert.equal(calculateKaroPayCashoutDollars(1000), 50);
+  assert.equal(calculateKaroPayCashoutDollars(10000), 500);
+
+  // Full active play (playerSpentCoins >= coinAmount) within 50% pool returns full 1.0x base ($500 for 10,000 coins = 50% of $1,000 pack)
+  const activeQuote = computeBreakEvenCashoutQuote(10000, {
+    totalRevenueDollars: 10000,
+    totalCashedOutDollars: 2000,
+    playerSpentCoins: 12000,
+  });
+  assert.equal(activeQuote.baseDollars, 500);
+  assert.equal(activeQuote.serverBalanceFactor, 1);
+  assert.equal(activeQuote.consumptionFactor, 1);
+  assert.equal(activeQuote.karopayDollars, 500);
+
+  // Unplayed immediate cashout scales down via consumptionFactor (0.70x)
+  const unplayedQuote = computeBreakEvenCashoutQuote(10000, {
+    totalRevenueDollars: 10000,
+    totalCashedOutDollars: 0,
+    playerSpentCoins: 0,
+  });
+  assert.equal(unplayedQuote.consumptionFactor, 0.7);
+  assert.equal(unplayedQuote.karopayDollars, 350);
+
+  // High server payout ratio (>50%) throttles payout dynamically via serverBalanceFactor
+  const overBudgetQuote = computeBreakEvenCashoutQuote(10000, {
+    totalRevenueDollars: 2000,
+    totalCashedOutDollars: 1200,
+    playerSpentCoins: 10000,
+  });
+  assert.ok(overBudgetQuote.serverBalanceFactor < 1);
+  assert.ok(overBudgetQuote.karopayDollars < 500);
 
   // Valid request
-  const valid = validateCasinoCashoutInput(1500, 'karon_user_01');
+  const valid = validateCasinoCashoutInput(2000, 'karon_user_01', {
+    totalRevenueDollars: 10000,
+    totalCashedOutDollars: 0,
+    playerSpentCoins: 2000,
+  });
   assert.equal(valid.valid, true);
-  assert.equal(valid.karopayDollars, 15);
+  assert.equal(valid.karopayDollars, 100);
   assert.equal(valid.karopayRecipient, 'karon_user_01');
 
   // Reject below minimum
-  const tooLow = validateCasinoCashoutInput(CASINO_KAROPAY_MIN_COINS - 100, 'karon_user_01');
+  const tooLow = validateCasinoCashoutInput(CASINO_KAROPAY_MIN_COINS - 20, 'karon_user_01');
   assert.equal(tooLow.valid, false);
 
   // Reject above maximum
-  const tooHigh = validateCasinoCashoutInput(CASINO_KAROPAY_MAX_COINS + 100, 'karon_user_01');
+  const tooHigh = validateCasinoCashoutInput(CASINO_KAROPAY_MAX_COINS + 20, 'karon_user_01');
   assert.equal(tooHigh.valid, false);
 
-  // Reject non-multiple of 100
-  const nonMultiple = validateCasinoCashoutInput(550, 'karon_user_01');
+  // Reject non-multiple of CASINO_KAROPAY_COINS_PER_DOLLAR (20)
+  const nonMultiple = validateCasinoCashoutInput(1010, 'karon_user_01');
   assert.equal(nonMultiple.valid, false);
 
   // Reject invalid/unsafe recipient characters

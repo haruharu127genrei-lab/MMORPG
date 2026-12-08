@@ -1,0 +1,159 @@
+name: Build iOS IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      app_version:
+        description: 'iOS app version (CFBundleShortVersionString)'
+        required: false
+        default: '1.0.0'
+      export_method:
+        description: 'Export method when signing secrets exist (ad-hoc, app-store, development)'
+        required: false
+        default: 'ad-hoc'
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build-ipa:
+    runs-on: macos-14
+    env:
+      IOS_BUNDLE_ID: app.aetheriaonline.mmorpg
+      IOS_APP_NAME: Aetheria Online
+      IPA_OUTPUT_NAME: aetheria-online.ipa
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies and build web bundle
+        run: |
+          npm ci
+          npm run build
+
+      - name: Install Capacitor CLI and iOS platform
+        run: |
+          npm install --no-save @capacitor/core@6 @capacitor/cli@6 @capacitor/ios@6
+          rm -rf ios/App
+          npx cap add ios
+          npx cap sync ios
+
+      - name: Configure iOS Info.plist (Landscape Fullscreen) & AppIcon
+        run: |
+          APP_VERSION="${{ github.event.inputs.app_version || '1.0.0' }}"
+          BUILD_NUMBER="${{ github.run_number }}"
+          PLIST="ios/App/App/Info.plist"
+
+          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $IOS_APP_NAME" "$PLIST" || \
+            /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string $IOS_APP_NAME" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $APP_VERSION" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Delete :UIStatusBarHidden" "$PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :UIStatusBarHidden bool true" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Delete :UIViewControllerBasedStatusBarAppearance" "$PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :UIViewControllerBasedStatusBarAppearance bool false" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Delete :UIRequiresFullScreen" "$PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :UIRequiresFullScreen bool true" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Delete :UISupportedInterfaceOrientations" "$PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :UISupportedInterfaceOrientations array" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :UISupportedInterfaceOrientations:0 string UIInterfaceOrientationLandscapeLeft" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :UISupportedInterfaceOrientations:1 string UIInterfaceOrientationLandscapeRight" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :UISupportedInterfaceOrientations:2 string UIInterfaceOrientationPortrait" "$PLIST"
+
+          if [ -f public/pwa-512x512.png ]; then
+            ICON_DIR="ios/App/App/Assets.xcassets/AppIcon.appiconset"
+            mkdir -p "$ICON_DIR"
+            sips -z 1024 1024 public/pwa-512x512.png --out "$ICON_DIR/AppIcon-512@2x.png"
+          fi
+
+      - name: Build Signed or Unsigned iOS IPA
+        env:
+          IOS_P12_BASE64: ${{ secrets.IOS_P12_BASE64 }}
+          IOS_P12_PASSWORD: ${{ secrets.IOS_P12_PASSWORD }}
+          IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+          IOS_TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+          EXPORT_METHOD: ${{ github.event.inputs.export_method || 'ad-hoc' }}
+        run: |
+          mkdir -p build/ipa-output
+
+          if [ -n "$IOS_P12_BASE64" ] && [ -n "$IOS_PROVISIONING_PROFILE_BASE64" ] && [ -n "$IOS_TEAM_ID" ]; then
+            echo "Building signed iOS IPA archive..."
+            KEYCHAIN_PATH="$RUNNER_TEMP/aetheria-signing.keychain-db"
+            KEYCHAIN_PASS="$(openssl rand -hex 16)"
+            security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+
+            echo "$IOS_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+            security import "$RUNNER_TEMP/cert.p12" -P "$IOS_P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            security list-keychain -d user -s "$KEYCHAIN_PATH"
+
+            mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+            PROFILE_PATH="$HOME/Library/MobileDevice/Provisioning Profiles/aetheria.mobileprovision"
+            echo "$IOS_PROVISIONING_PROFILE_BASE64" | base64 --decode > "$PROFILE_PATH"
+            PROFILE_UUID="$(/usr/libexec/PlistBuddy -c 'Print UUID' /dev/stdin <<< "$(security cms -D -i "$PROFILE_PATH")")"
+            PROFILE_NAME="$(/usr/libexec/PlistBuddy -c 'Print Name' /dev/stdin <<< "$(security cms -D -i "$PROFILE_PATH")")"
+            cp "$PROFILE_PATH" "$HOME/Library/MobileDevice/Provisioning Profiles/${PROFILE_UUID}.mobileprovision"
+
+            cp ios/ExportOptions.plist "$RUNNER_TEMP/ExportOptions.plist"
+            /usr/libexec/PlistBuddy -c "Set :method $EXPORT_METHOD" "$RUNNER_TEMP/ExportOptions.plist"
+            /usr/libexec/PlistBuddy -c "Add :teamID string $IOS_TEAM_ID" "$RUNNER_TEMP/ExportOptions.plist" || \
+              /usr/libexec/PlistBuddy -c "Set :teamID $IOS_TEAM_ID" "$RUNNER_TEMP/ExportOptions.plist"
+            /usr/libexec/PlistBuddy -c "Add :provisioningProfiles dict" "$RUNNER_TEMP/ExportOptions.plist" || true
+            /usr/libexec/PlistBuddy -c "Add :provisioningProfiles:${IOS_BUNDLE_ID} string $PROFILE_NAME" "$RUNNER_TEMP/ExportOptions.plist" || true
+
+            xcodebuild \
+              -workspace ios/App/App.xcworkspace \
+              -scheme App \
+              -configuration Release \
+              -sdk iphoneos \
+              -archivePath "$RUNNER_TEMP/AetheriaOnline.xcarchive" \
+              DEVELOPMENT_TEAM="$IOS_TEAM_ID" \
+              PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME" \
+              archive
+
+            xcodebuild \
+              -exportArchive \
+              -archivePath "$RUNNER_TEMP/AetheriaOnline.xcarchive" \
+              -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+              -exportPath "$RUNNER_TEMP/exported"
+
+            IPA_SRC="$(find "$RUNNER_TEMP/exported" -name '*.ipa' | head -n 1)"
+            cp "$IPA_SRC" "build/ipa-output/$IPA_OUTPUT_NAME"
+          else
+            echo "Apple signing secrets not configured; building unsigned IPA for AltStore / SideStore / Sideloadly..."
+            xcodebuild \
+              -workspace ios/App/App.xcworkspace \
+              -scheme App \
+              -configuration Release \
+              -sdk iphoneos \
+              -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY="" \
+              build
+
+            APP_PATH="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/App.app"
+            mkdir -p "$RUNNER_TEMP/ipa-stage/Payload"
+            cp -R "$APP_PATH" "$RUNNER_TEMP/ipa-stage/Payload/App.app"
+            (cd "$RUNNER_TEMP/ipa-stage" && zip -qry "$GITHUB_WORKSPACE/build/ipa-output/$IPA_OUTPUT_NAME" Payload)
+          fi
+
+          ls -lh "build/ipa-output/$IPA_OUTPUT_NAME"
+
+      - name: Upload iOS IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: aetheria-ios-ipa
+          path: build/ipa-output/aetheria-online.ipa
+          retention-days: 30

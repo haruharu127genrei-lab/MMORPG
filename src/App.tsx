@@ -255,6 +255,19 @@ import {
   saveControlPreferences,
 } from './game/controlSettings';
 import {
+  DEFAULT_INITIAL_MATERIALS,
+  clearAutosaveSnapshot,
+  clearLocalSaveSlots,
+  loadAutosaveSnapshot,
+  loadLocalSaveSlots,
+  mergeSaveSlots,
+  sanitizeDifficulty,
+  sanitizeMaterials,
+  sanitizePlayerState,
+  saveAutosaveSnapshot,
+  saveLocalSaveSlots,
+} from './game/saveStorage';
+import {
   CompactPeerBatchPacket,
   PeerSyncSnapshot,
   WS_OPTIMIZATION_CONSTANTS,
@@ -371,10 +384,20 @@ export default function App() {
     typeof window !== 'undefined' &&
     new URLSearchParams(window.location.search).get('autostart') === '1';
 
+  const initialAutosaveRef = useRef<ReturnType<typeof loadAutosaveSnapshot> | undefined>(undefined);
+  if (initialAutosaveRef.current === undefined) {
+    const forceReset =
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('reset') === '1';
+    initialAutosaveRef.current = forceReset ? null : loadAutosaveSnapshot();
+  }
+
   const [gameState, setGameState] = useState<'title' | 'playing' | 'paused' | 'gameover'>(
     isAutoStart ? 'playing' : 'title'
   );
-  const [player, setPlayer] = useState<PlayerState>(() => createInitialPlayerState());
+  const [player, setPlayer] = useState<PlayerState>(
+    () => initialAutosaveRef.current?.player ?? createInitialPlayerState()
+  );
   const [activeModal, setActiveModal] = useState<ActiveModalType>(null);
   const [astralInitialTab, setAstralInitialTab] = useState<'constellation' | 'treasure'>('constellation');
   const [treasureCompass, setTreasureCompass] = useState<TreasureCompassInfo | null>(null);
@@ -454,7 +477,9 @@ export default function App() {
   );
   const [showPartyAllies, setShowPartyAllies] = useState(true);
   const [muted, setMuted] = useState(false);
-  const [difficulty, setDifficulty] = useState<DifficultyId>('normal');
+  const [difficulty, setDifficulty] = useState<DifficultyId>(
+    () => initialAutosaveRef.current?.difficulty ?? 'normal'
+  );
   const [preferredGraphicsQuality, setPreferredGraphicsQuality] = useState<GraphicsQuality>(() => {
     const savedPrefs = loadControlPreferences();
     if (savedPrefs.defaultGraphicsQuality !== 'auto') {
@@ -657,12 +682,9 @@ export default function App() {
     { id: 'p3', name: 'カイル', role: 'DPS', hpPercent: 88 },
   ]);
 
-  const [materials, setMaterials] = useState<Record<string, number>>({
-    '生命の薬草': 5,
-    '青銅の鉱脈': 4,
-    '星辰の魔晶石': 2,
-    'ドラゴンの霜降り肉': 3,
-  });
+  const [materials, setMaterials] = useState<Record<string, number>>(
+    () => initialAutosaveRef.current?.materials ?? { ...DEFAULT_INITIAL_MATERIALS }
+  );
 
   const [marketListings, setMarketListings] = useState<MarketListing[]>([
     {
@@ -712,13 +734,9 @@ export default function App() {
     displayName: string | null;
   } | null>(null);
   const [idToken, setIdToken] = useState<string | null>(null);
-  const [cloudSlots, setCloudSlots] = useState<CloudSaveSlotSummary[]>(() => {
-    try {
-      const raw = localStorage.getItem('aetheria_local_save_slots_v1');
-      if (raw) return JSON.parse(raw);
-    } catch {}
-    return [];
-  });
+  const [cloudSlots, setCloudSlots] = useState<CloudSaveSlotSummary[]>(() => loadLocalSaveSlots());
+  const cloudSlotsRef = useRef<CloudSaveSlotSummary[]>(cloudSlots);
+  cloudSlotsRef.current = cloudSlots;
   const [isCloudSyncing, setIsCloudSyncing] = useState<boolean>(false);
 
   const [chats, setChats] = useState<ChatMessage[]>([
@@ -924,17 +942,49 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [journal]);
 
-  useEffect(() => {
-    const flushJournal = () => saveJournalToStorage(journalRef.current);
-    window.addEventListener('beforeunload', flushJournal);
-    return () => window.removeEventListener('beforeunload', flushJournal);
+  // Reload-safe persistence (Mobile Safari/Chrome pagehide + visibilitychange + PC beforeunload)
+  const flushAllPersistentState = useCallback(() => {
+    saveAutosaveSnapshot({
+      player: playerRef.current,
+      materials: materialsRef.current,
+      difficulty: difficultyRef.current,
+    });
+    saveLocalSaveSlots(cloudSlotsRef.current);
+    saveJournalToStorage(journalRef.current);
   }, []);
 
-  // Persist local save slot fallback to localStorage
   useEffect(() => {
-    try {
-      localStorage.setItem('aetheria_local_save_slots_v1', JSON.stringify(cloudSlots));
-    } catch {}
+    const timer = window.setTimeout(() => {
+      saveAutosaveSnapshot({
+        player: playerRef.current,
+        materials: materialsRef.current,
+        difficulty: difficultyRef.current,
+      });
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [player, materials, difficulty]);
+
+  useEffect(() => {
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        flushAllPersistentState();
+      }
+    };
+    window.addEventListener('pagehide', flushAllPersistentState);
+    window.addEventListener('beforeunload', flushAllPersistentState);
+    document.addEventListener('visibilitychange', handleVisibility);
+    document.addEventListener('freeze', flushAllPersistentState);
+    return () => {
+      window.removeEventListener('pagehide', flushAllPersistentState);
+      window.removeEventListener('beforeunload', flushAllPersistentState);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      document.removeEventListener('freeze', flushAllPersistentState);
+    };
+  }, [flushAllPersistentState]);
+
+  // Persist local save slots with checksum + backup mirror
+  useEffect(() => {
+    saveLocalSaveSlots(cloudSlots);
   }, [cloudSlots]);
 
   useEffect(() => {
@@ -998,8 +1048,8 @@ export default function App() {
           if (res.ok) {
             const data = await res.json();
             if (Array.isArray(data.slots) && data.slots.length > 0) {
-              setCloudSlots(
-                data.slots.map((s: Record<string, unknown>) => ({
+              const incomingCloudSlots: CloudSaveSlotSummary[] = data.slots.map(
+                (s: Record<string, unknown>) => ({
                   slotIndex: Number(s.slotIndex || 1),
                   slotName: String(s.slotName || `スロット ${s.slotIndex}`),
                   gold: Number(s.gold || 0),
@@ -1013,8 +1063,13 @@ export default function App() {
                     ? new Date(String(s.updatedAt)).toLocaleString('ja-JP')
                     : new Date().toLocaleString('ja-JP'),
                   stateJson: (s.stateJson as Record<string, unknown>) || undefined,
-                }))
+                })
               );
+              setCloudSlots((prev) => {
+                const merged = mergeSaveSlots(prev, incomingCloudSlots);
+                saveLocalSaveSlots(merged);
+                return merged;
+              });
             }
           }
         } catch {
@@ -5194,30 +5249,41 @@ export default function App() {
         ? `スロット${slotIndex} (リセマラ初期データ)`
         : `スロット${slotIndex} (${targetPlayer.activeTitle} / +${targetPlayer.weaponLv})`;
 
+      const nowMs = Date.now();
       const payloadState = {
-        player: targetPlayer,
-        materials: targetMaterials,
-        difficulty: difficultyRef.current,
+        player: sanitizePlayerState(targetPlayer),
+        materials: sanitizeMaterials(targetMaterials),
+        difficulty: sanitizeDifficulty(difficultyRef.current),
+        savedAtMs: nowMs,
       };
 
       const summary: CloudSaveSlotSummary = {
         slotIndex,
         slotName,
-        gold: targetPlayer.gold,
-        stones: targetPlayer.stones,
-        weaponLv: targetPlayer.weaponLv,
-        weaponRarity: targetPlayer.weaponRarity || 'E',
-        infiniteFloor: targetPlayer.infiniteFloor || 1,
-        labyrinthFloor: targetPlayer.labyrinthFloor || 1,
-        fulfillmentPts: targetPlayer.fulfillmentPts || 0,
-        updatedAt: new Date().toLocaleString('ja-JP'),
+        gold: payloadState.player.gold,
+        stones: payloadState.player.stones,
+        weaponLv: payloadState.player.weaponLv,
+        weaponRarity: payloadState.player.weaponRarity || 'E',
+        infiniteFloor: payloadState.player.infiniteFloor || 1,
+        labyrinthFloor: payloadState.player.labyrinthFloor || 1,
+        fulfillmentPts: payloadState.player.fulfillmentPts || 0,
+        updatedAt: new Date(nowMs).toLocaleString('ja-JP'),
         stateJson: payloadState,
       };
 
-      setCloudSlots((prev) => {
-        const filtered = prev.filter((s) => s.slotIndex !== slotIndex);
-        return [...filtered, summary].sort((a, b) => a.slotIndex - b.slotIndex);
+      // Write synchronously to localStorage + autosave immediately (prevents mobile reload loss)
+      const nextSlots = [...cloudSlotsRef.current.filter((s) => s.slotIndex !== slotIndex), summary].sort(
+        (a, b) => a.slotIndex - b.slotIndex
+      );
+      cloudSlotsRef.current = nextSlots;
+      saveLocalSaveSlots(nextSlots);
+      saveAutosaveSnapshot({
+        player: payloadState.player,
+        materials: payloadState.materials,
+        difficulty: payloadState.difficulty,
+        savedAtMs: nowMs,
       });
+      setCloudSlots(nextSlots);
 
       if (idToken) {
         setIsCloudSyncing(true);
@@ -5276,16 +5342,24 @@ export default function App() {
           }
         | undefined;
       if (savedState?.player) {
-        setPlayer(normalizePlayerEquipmentState({ ...INITIAL_PLAYER_STATE, ...savedState.player }));
-      }
-      if (savedState?.materials) {
-        setMaterials(savedState.materials);
-      }
-      if (savedState?.difficulty) {
-        setDifficulty(savedState.difficulty);
+        const cleanPlayer = sanitizePlayerState(savedState.player);
+        const cleanMaterials = savedState.materials
+          ? sanitizeMaterials(savedState.materials)
+          : materialsRef.current;
+        const cleanDifficulty = savedState.difficulty
+          ? sanitizeDifficulty(savedState.difficulty)
+          : difficultyRef.current;
+        setPlayer(cleanPlayer);
+        setMaterials(cleanMaterials);
+        setDifficulty(cleanDifficulty);
+        saveAutosaveSnapshot({
+          player: cleanPlayer,
+          materials: cleanMaterials,
+          difficulty: cleanDifficulty,
+        });
       }
       soundFX.playVictory();
-      addChat('system', 'SaveManager', `📂 スロット ${slotIndex} (${target.slotName}) をロードしました！`);
+      addChat('system', 'SaveManager', `スロット ${slotIndex} (${target.slotName}) をロードしました。`);
     },
     [cloudSlots, addChat]
   );
@@ -5293,7 +5367,10 @@ export default function App() {
   // Delete Single Save Slot
   const handleDeleteSlot = useCallback(
     async (slotIndex: number) => {
-      setCloudSlots((prev) => prev.filter((s) => s.slotIndex !== slotIndex));
+      const nextSlots = cloudSlotsRef.current.filter((s) => s.slotIndex !== slotIndex);
+      cloudSlotsRef.current = nextSlots;
+      saveLocalSaveSlots(nextSlots);
+      setCloudSlots(nextSlots);
       if (idToken) {
         setIsCloudSyncing(true);
         try {
@@ -5305,17 +5382,17 @@ export default function App() {
           setIsCloudSyncing(false);
         }
       }
-      addChat('system', 'SaveManager', `🗑️ スロット ${slotIndex} のセーブデータを削除しました。`);
+      addChat('system', 'SaveManager', `スロット ${slotIndex} のセーブデータを削除しました。`);
     },
     [idToken, addChat]
   );
 
   // Wipe Entire SQL Database & Start Completely From Scratch
   const handleWipeDatabaseAndReset = useCallback(async () => {
+    cloudSlotsRef.current = [];
     setCloudSlots([]);
-    try {
-      localStorage.removeItem('aetheria_local_save_slots_v1');
-    } catch {}
+    clearLocalSaveSlots();
+    clearAutosaveSnapshot();
     if (idToken) {
       setIsCloudSyncing(true);
       try {
@@ -6380,7 +6457,7 @@ export default function App() {
     {
       id: 'worldmap',
       category: 'world',
-      title: '🗺️ ワールド探索マップ・高速転移',
+      title: 'ワールド探索マップ・高速転移',
       subtitle: '各地ランドマーク発見状況の確認とワンタップ転移・ピン設置',
       badge: '探索＆ワープ',
       accent: 'border-cyan-400/75 bg-cyan-950/60 text-cyan-200',
@@ -6388,7 +6465,7 @@ export default function App() {
     {
       id: 'daily',
       category: 'world',
-      title: '📅 デイリーミッション',
+      title: 'デイリーミッション',
       subtitle: '日替わり目標を達成してゴールド・魔石・結晶を獲得',
       badge: dailyMissionBadgeCount > 0 ? `受取可 ${dailyMissionBadgeCount}件` : '日替わり報酬',
       accent: 'border-amber-400/80 bg-amber-950/60 text-amber-200',
@@ -6396,7 +6473,7 @@ export default function App() {
     {
       id: 'inventory',
       category: 'adventure',
-      title: '🎒 所持装備・ドロップ品一覧 (持ち物)',
+      title: '所持装備・ドロップ品一覧 (持ち物)',
       subtitle: '獲得した装備の種類別所持数・モンスタードロップ・素材数を一括確認',
       badge: '所持数確認',
       accent: 'border-emerald-400/70 bg-emerald-950/60 text-emerald-200',
@@ -6404,7 +6481,7 @@ export default function App() {
     {
       id: 'blacksmith',
       category: 'adventure',
-      title: '⚒ 古代の鍛冶炉 (装備クラフト＆精錬)',
+      title: '古代の鍛冶炉 (装備クラフト＆精錬)',
       subtitle: '素材鍛造クラフト・+100段階強化・+100進化・刻印・ガチャ',
       badge: '強化+100＆進化',
       accent: 'border-amber-500/60 bg-amber-950/50 text-amber-200',
@@ -6412,7 +6489,7 @@ export default function App() {
     {
       id: 'skills',
       category: 'adventure',
-      title: '⚡ スキルチェンジ・スキル強化',
+      title: 'スキルチェンジ・スキル強化',
       subtitle: '全12種のスキル自由入替(1〜4枠) & G/魔石で威力・CT強化',
       badge: 'カスタム',
       accent: 'border-cyan-400/70 bg-cyan-950/60 text-cyan-200',
@@ -6420,7 +6497,7 @@ export default function App() {
     {
       id: 'astral',
       category: 'adventure',
-      title: '✨ 星盤スキルツリー＆古地図秘宝',
+      title: '星盤スキルツリー＆古地図秘宝',
       subtitle: '3系統パッシブ星座盤の強化・3Dオープンワールド秘宝発掘',
       badge:
         getAvailableConstellationPoints(player) > 0
@@ -6431,7 +6508,7 @@ export default function App() {
     {
       id: 'cloudsave',
       category: 'world',
-      title: '💾 Google連携・SQLセーブ＆リセマラ管理',
+      title: 'Google連携・セーブ管理',
       subtitle: '3スロットSQL保存・セーブ時リセット確認・DB完全削除',
       badge: 'SQL連携',
       accent: 'border-sky-400/70 bg-sky-950/60 text-sky-200',
@@ -6439,7 +6516,7 @@ export default function App() {
     {
       id: 'village',
       category: 'world',
-      title: `🏘️ 村2拠点・第一/第二迷宮(${LABYRINTH_TOTAL_FLOORS}F)・転移`,
+      title: `村2拠点・第一/第二迷宮(${LABYRINTH_TOTAL_FLOORS}F)・転移`,
       subtitle: 'サンクチュアリ村・白銀の雪村・地下第一/第二迷宮・3大バイオーム・無限迷宮',
       badge: '拠点＆迷宮',
       accent: 'border-emerald-500/60 bg-emerald-950/50 text-emerald-200',
@@ -6447,9 +6524,9 @@ export default function App() {
     {
       id: 'boss_ranking',
       category: 'world',
-      title: '🏆 無限ボスラッシュ・ランキング',
+      title: '無限ボスラッシュ・ランキング',
       subtitle: bossRushRanking.bestRecord
-        ? `自己ベスト: 第${bossRushRanking.bestRecord.clearedFloor}層 (⏱️ ${formatBossRushDuration(
+        ? `自己ベスト: 第${bossRushRanking.bestRecord.clearedFloor}層 (${formatBossRushDuration(
             bossRushRanking.bestRecord.clearTimeMs
           )}) · 週間報酬＆TOP20記録`
         : '達成階層とクリア時間を保存し自己ベスト＆週間ランキング表示',
@@ -6464,19 +6541,19 @@ export default function App() {
     {
       id: 'christmas',
       category: 'world',
-      title: '🎄 クリスマスイベント・サンタボス',
+      title: 'クリスマスイベント・サンタボス',
       subtitle: '聖夜ボス『サンタクロース』(倒すごとHP1.25倍)・12/24プレゼント・降雪切替',
-      badge: christmasPresentStatus.canClaim ? '🎁 12/24開封可!' : '聖夜祭',
+      badge: christmasPresentStatus.canClaim ? '12/24開封可' : '聖夜祭',
       accent: 'border-red-400/80 bg-red-950/60 text-red-200',
     },
     {
       id: 'january',
       category: 'world',
-      title: '👹 1月限定イベント・なまはげボス',
+      title: '1月限定イベント・なまはげボス',
       subtitle: januaryEventStatus.isActive
         ? `1月1日〜1月31日限定開催中！来訪神『大鬼なまはげ』討伐＆新春ギフト（残り${januaryEventStatus.daysRemaining}日）`
         : `1月1日〜1月31日の1か月限定（現在はロック中・次回開催まであと${januaryEventStatus.daysRemaining}日）`,
-      badge: januaryEventStatus.isActive ? '🔥 1月開催中!' : '🔒 1月限定',
+      badge: januaryEventStatus.isActive ? '1月開催中' : '1月限定',
       accent: januaryEventStatus.isActive
         ? 'border-amber-400/85 bg-red-950/70 text-amber-200'
         : 'border-slate-500/70 bg-slate-900/70 text-slate-300',
@@ -6484,7 +6561,7 @@ export default function App() {
     {
       id: 'multiplayer',
       category: 'world',
-      title: '🌐 オンラインマルチプレイ',
+      title: 'オンラインマルチプレイ',
       subtitle: `ルーム【${multiplayerRoomId}】・他プレイヤーとの共闘＆合流ワープ`,
       badge: `${remotePeers.length + 1}人接続中`,
       accent: 'border-sky-400/75 bg-sky-950/60 text-sky-200',
@@ -6492,7 +6569,7 @@ export default function App() {
     {
       id: 'party',
       category: 'adventure',
-      title: '🤝 遠征パーティ・役職・レイドランク',
+      title: '遠征パーティ・役職・レイドランク',
       subtitle: 'Lv.10共闘・Lv.25役職設定・レイド難易度 E〜S・回復アイテム補給',
       badge: '共闘＆補給',
       accent: 'border-blue-500/60 bg-blue-950/50 text-blue-200',
@@ -6500,7 +6577,7 @@ export default function App() {
     {
       id: 'job',
       category: 'adventure',
-      title: '👑 転職・上位クラス (Lv.50)',
+      title: '転職・上位クラス (Lv.50)',
       subtitle: 'ホーリーナイト・ドラゴンブレイカー等へクラスチェンジ',
       badge: player.level >= ADVANCED_CONTENT_UNLOCK_LV ? '解放済' : 'Lv.50条件',
       accent: 'border-amber-400/70 bg-amber-950/60 text-amber-200',
@@ -6508,7 +6585,7 @@ export default function App() {
     {
       id: 'colosseum',
       category: 'adventure',
-      title: '🏟️ コロシアム連戦 (Lv.50)',
+      title: 'コロシアム連戦 (Lv.50)',
       subtitle: '5段階ウェーブ制の闘技大会で遺品・魔石を大量獲得',
       badge: player.level >= ADVANCED_CONTENT_UNLOCK_LV ? '挑戦可' : 'Lv.50条件',
       accent: 'border-rose-400/70 bg-rose-950/60 text-rose-200',
@@ -6516,7 +6593,7 @@ export default function App() {
     {
       id: 'arena',
       category: 'adventure',
-      title: '⚔️ 闘技場ランク戦 (Lv.50)',
+      title: '闘技場ランク戦 (Lv.50)',
       subtitle: '強豪デュエリスト5名との1vs1決闘で王者を目指す',
       badge: player.level >= ADVANCED_CONTENT_UNLOCK_LV ? '挑戦可' : 'Lv.50条件',
       accent: 'border-fuchsia-400/70 bg-fuchsia-950/60 text-fuchsia-200',
@@ -6524,7 +6601,7 @@ export default function App() {
     {
       id: 'bestiary',
       category: 'life',
-      title: '📖 モンスター図鑑 (Bestiary)',
+      title: 'モンスター図鑑 (Bestiary)',
       subtitle: '全モンスターの遭遇/討伐数・弱点属性・部位破壊有効攻撃・ドロップ',
       badge: '弱点詳細付',
       accent: 'border-amber-400/70 bg-amber-950/50 text-amber-200',
@@ -6532,7 +6609,7 @@ export default function App() {
     {
       id: 'journal',
       category: 'life',
-      title: '📜 エセリア冒険日誌・戦績グラフ',
+      title: 'エセリア冒険日誌・戦績グラフ',
       subtitle: 'リアルタイム戦績グラフ・アイテム収集カタログ・履歴',
       badge: '戦績グラフ',
       accent: 'border-indigo-500/60 bg-indigo-950/50 text-indigo-200',
@@ -6540,7 +6617,7 @@ export default function App() {
     {
       id: 'market',
       category: 'life',
-      title: '🏪 プレイヤー間トレード・土地マイショップ',
+      title: 'プレイヤー間トレード・土地マイショップ',
       subtitle: 'P2P装備取引・土地購入＆自分のショップ開店・生活充実度',
       badge: 'トレード＆店舗',
       accent: 'border-teal-500/60 bg-teal-950/50 text-teal-200',
@@ -6548,7 +6625,7 @@ export default function App() {
     {
       id: 'life',
       category: 'life',
-      title: '⚗️ 錬金調理工房 (レシピクラフト)',
+      title: '錬金調理工房 (レシピクラフト)',
       subtitle: '採取素材から料理・霊薬を直接クラフト＆錬金熟練度UP',
       badge: '直接クラフト',
       accent: 'border-orange-500/60 bg-orange-950/50 text-orange-200',
@@ -6556,7 +6633,7 @@ export default function App() {
     {
       id: 'fishing',
       category: 'life',
-      title: '🎣 星見の釣り堀 (手動タイミング釣り)',
+      title: '星見の釣り堀 (手動タイミング釣り)',
       subtitle: 'ヒットゾーンに合わせて引き上げ伝説の星霊魚を釣る',
       badge: 'フィッシング',
       accent: 'border-cyan-500/60 bg-cyan-950/50 text-cyan-200',
@@ -6564,7 +6641,7 @@ export default function App() {
     {
       id: 'mount',
       category: 'life',
-      title: '🐎 騎乗マウント＆聖霊ペット',
+      title: '騎乗マウント＆聖霊ペット',
       subtitle: '移動速度+45%マウント騎乗・自動回復ペット召喚',
       badge: '3D召喚',
       accent: 'border-sky-500/60 bg-sky-950/50 text-sky-200',
@@ -6572,7 +6649,7 @@ export default function App() {
     {
       id: 'guild',
       category: 'life',
-      title: '🏛️ 冒険者ギルド＆ルーレット',
+      title: '冒険者ギルド＆ルーレット',
       subtitle: '討伐依頼の報酬受取・星辰ルーレット抽選',
       badge: '依頼・抽選',
       accent: 'border-purple-500/60 bg-purple-950/50 text-purple-200',
@@ -6580,7 +6657,7 @@ export default function App() {
     {
       id: 'casino',
       category: 'life',
-      title: '🎰 ロイヤルカジノ',
+      title: 'ロイヤルカジノ',
       subtitle: 'スロット・ハイ&ロー・ルーレット＆VIP限定装備交換',
       badge: `${(player.casinoCoins || 0).toLocaleString()}枚`,
       accent: 'border-yellow-400/70 bg-amber-950/60 text-yellow-200',
@@ -6588,7 +6665,7 @@ export default function App() {
     {
       id: 'titles',
       category: 'life',
-      title: '🏅 称号・偉業アチーブメント',
+      title: '称号・偉業アチーブメント',
       subtitle: 'ステータス補正付き称号の装着・偉業ポップアップ',
       badge: '称号装着',
       accent: 'border-yellow-500/60 bg-yellow-950/50 text-yellow-200',
@@ -6596,7 +6673,7 @@ export default function App() {
     {
       id: 'emote',
       category: 'life',
-      title: '💬 エモート・チャット発信',
+      title: 'エモート・チャット発信',
       subtitle: '3Dキャラ頭上の吹き出し挨拶・応援メッセージ',
       badge: '交流',
       accent: 'border-pink-500/60 bg-pink-950/50 text-pink-200',
@@ -6604,7 +6681,7 @@ export default function App() {
     {
       id: 'controls',
       category: 'life',
-      title: '📱 操作ガイド・ショートカット一覧',
+      title: '操作ガイド・ショートカット一覧',
       subtitle: 'スマホのタッチ操作方法とPCショートカットキー一覧を確認',
       badge: 'ヘルプ',
       accent: 'border-sky-400/65 bg-sky-950/50 text-sky-200',
@@ -6898,7 +6975,7 @@ export default function App() {
                     onClick={() => setCinemaMode(false)}
                     className="px-2.5 py-1 rounded-lg bg-slate-950/90 border border-cyan-400/70 text-cyan-200 text-[10px] font-extrabold shadow-lg cursor-pointer whitespace-nowrap"
                   >
-                    🎬 表示を戻す
+                    表示を戻す
                   </button>
                 </div>
               )}
@@ -6950,7 +7027,7 @@ export default function App() {
                 >
                   <div className="flex items-center justify-between gap-1.5 text-[10px] mb-0.5">
                     <span className="font-bold text-cyan-200 truncate">
-                      🎯 {lockedTarget.name}
+                      ロック: {lockedTarget.name}
                     </span>
                     <span className="font-mono-num text-slate-300 shrink-0">
                       {lockedTarget.distance.toFixed(0)}m
@@ -7008,7 +7085,7 @@ export default function App() {
                         }`}
                         title="オンラインマルチプレイのルーム切り替え・招待URLを開く"
                       >
-                        🌐 {multiplayerStatus === 'connected' ? `${remotePeers.length + 1}人` : '再接続中'}
+                        {multiplayerStatus === 'connected' ? `ONLINE ${remotePeers.length + 1}人` : '再接続中'}
                       </button>
                       <button
                         type="button"
@@ -7037,7 +7114,7 @@ export default function App() {
                         }`}
                         title="シネマモード（HUD最小化・[H]キー）"
                       >
-                        🎬
+                        HUD
                       </button>
                       <button
                         type="button"
@@ -7499,7 +7576,7 @@ export default function App() {
                     >
                       <div className="min-w-0">
                         <div className="text-[10px] font-bold text-rose-300">
-                          🚧 鉄柵と封印結界で封鎖中
+                          鉄柵と封印結界で封鎖中
                         </div>
                         <div className="text-xs font-bold text-white truncate">
                           無限階層ボスラッシュはボタン転移限定
@@ -7510,7 +7587,7 @@ export default function App() {
                         onClick={() => handleTeleportZone('dungeon_arena')}
                         className="px-3 py-1.5 rounded-lg bg-rose-500 hover:bg-rose-400 text-white font-bold text-xs cursor-pointer shrink-0"
                       >
-                        🔥 無限階層へ移動
+                        無限階層へ移動
                       </button>
                     </div>
                   )}
@@ -7539,7 +7616,7 @@ export default function App() {
                       className="text-fuchsia-300 font-bold whitespace-nowrap shrink-0"
                       title="5分ごとに極限レイドボス『アビス・バハムート』が自動出現します"
                     >
-                      🐉 次レイド 5:00
+                      次レイド 5:00
                     </span>
                   </div>
                   <div className="relative w-full h-6 overflow-hidden rounded bg-slate-900/95 border border-slate-800">
@@ -7591,7 +7668,7 @@ export default function App() {
                 >
                   <div className="min-w-0 flex flex-col">
                     <span className="text-[11px] font-mono-num font-extrabold text-amber-200 truncate">
-                      📅 {realClock.dateText} 🕒 {realClock.timeText}
+                      {realClock.dateText} {realClock.timeText}
                     </span>
                     <span
                       data-testid="hud-weekly-modifier"
@@ -7615,7 +7692,7 @@ export default function App() {
                         : 'bg-red-900/90 hover:bg-red-700 border-red-400/70 text-amber-200'
                     }`}
                   >
-                    🎄 {christmasPresentStatus.canClaim ? '🎁 12/24受取!' : '聖夜祭'}
+                    {christmasPresentStatus.canClaim ? '12/24受取' : '聖夜祭'}
                   </button>
                   <button
                     type="button"
@@ -7631,7 +7708,7 @@ export default function App() {
                         : 'bg-slate-900/90 hover:bg-slate-800 border-amber-500/50 text-amber-200/85'
                     }`}
                   >
-                    {januaryEventStatus.isActive ? '👹 1月祭!' : '🔒 1月祭'}
+                    {januaryEventStatus.isActive ? '1月祭 開催中' : '1月祭'}
                   </button>
                 </div>
 
@@ -7661,9 +7738,9 @@ export default function App() {
                         }`}
                       >
                         {bossHud.isNamahageBoss
-                          ? '👹🎍 [1月限定ボス] '
+                          ? '[1月限定ボス] '
                           : bossHud.isSantaBoss
-                          ? '🎅🎄 [クリスマスイベントボス] '
+                          ? '[クリスマスイベントボス] '
                           : bossHud.isRaidBoss
                           ? `[極限レイド · Phase ${bossHud.raidPhase || 1}${bossHud.raidPhase === 2 ? ' 星蝕覚醒' : ''}] `
                           : bossHud.infiniteFloor
@@ -7712,7 +7789,7 @@ export default function App() {
                               className="px-2 py-0.5 rounded bg-yellow-400 hover:bg-yellow-300 text-slate-950 font-extrabold text-[10px] cursor-pointer whitespace-nowrap"
                               title="無限階層ボスラッシュの自己ベスト＆ローカルランキングを表示"
                             >
-                              🏆 ランキング
+                              ランキング
                             </button>
                             <button
                               type="button"
@@ -7721,7 +7798,7 @@ export default function App() {
                               className="px-2 py-0.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-[10px] cursor-pointer whitespace-nowrap"
                               title="無限階層ボスラッシュを第1層へリセット（HP/MP全回復・タイマー再計測）"
                             >
-                              🔄 第1層リセット
+                              第1層リセット
                             </button>
                           </div>
                         )}
@@ -7733,14 +7810,14 @@ export default function App() {
                         className="flex items-center justify-between gap-2 mt-1 pt-1 border-t border-red-900/50 text-[11px]"
                       >
                         <span className="font-mono-num font-bold text-amber-300">
-                          ⏱️ 経過: {formatBossRushDuration(currentBossRushElapsedMs)}
+                          経過: {formatBossRushDuration(currentBossRushElapsedMs)}
                         </span>
                         <span className="font-mono-num text-yellow-200/95">
                           {bossRushRanking.bestRecord
-                            ? `👑 自己ベスト: 第${bossRushRanking.bestRecord.clearedFloor}層 (${formatBossRushDuration(
+                            ? `自己ベスト: 第${bossRushRanking.bestRecord.clearedFloor}層 (${formatBossRushDuration(
                                 bossRushRanking.bestRecord.clearTimeMs
                               )})`
-                            : '👑 自己ベスト: 未達成'}
+                            : '自己ベスト: 未達成'}
                         </span>
                       </div>
                     )}
@@ -7748,12 +7825,12 @@ export default function App() {
                       <div className="flex flex-wrap gap-1.5 mt-1">
                         {bossHud.evadeActive && (
                           <span className="px-1.5 py-0.5 rounded bg-sky-900/90 border border-sky-400/70 text-sky-200 text-[10px] font-bold">
-                            💨 回避機構({INFINITE_BOSS_EVADE_START_FLOOR}層+)
+                            回避機構({INFINITE_BOSS_EVADE_START_FLOOR}層+)
                           </span>
                         )}
                         {bossHud.summonActive && (
                           <span className="px-1.5 py-0.5 rounded bg-purple-900/90 border border-purple-400/70 text-purple-200 text-[10px] font-bold">
-                            👾 眷属召喚({INFINITE_BOSS_SUMMON_START_FLOOR}層+)
+                            眷属召喚({INFINITE_BOSS_SUMMON_START_FLOOR}層+)
                           </span>
                         )}
                       </div>
@@ -7774,7 +7851,7 @@ export default function App() {
                   >
                     <div className="flex justify-between items-center text-xs gap-2 mb-1">
                       <span className="font-extrabold text-cyan-200 truncate">
-                        🎯 {lockedTarget.name}
+                        ロック: {lockedTarget.name}
                       </span>
                       <div className="flex items-center gap-1.5 shrink-0 font-mono-num">
                         <span className="text-[10px] text-slate-300">
@@ -7824,7 +7901,7 @@ export default function App() {
                     onClick={() => setCinemaMode(false)}
                     className="px-3 py-1.5 rounded-xl bg-slate-950/90 hover:bg-slate-800 border border-cyan-400/70 text-cyan-200 text-xs font-extrabold shadow-xl cursor-pointer"
                   >
-                    🎬 シネマモード解除 [H]
+                    シネマモード解除 [H]
                   </button>
                 </div>
               ) : (
@@ -7867,7 +7944,7 @@ export default function App() {
                               }`}
                             >
                               {isInsideSecondLabyrinth
-                                ? `💎第二B${player.secondLabyrinthFloor || 1}F`
+                                ? `第二B${player.secondLabyrinthFloor || 1}F`
                                 : `B${player.labyrinthFloor || 1}F 地下図`}
                             </span>
                           ) : (
@@ -7908,15 +7985,15 @@ export default function App() {
                         <span className="text-emerald-300">▲自分</span>
                         <span className="text-rose-400">●敵</span>
                         <span className="text-amber-300">◆ボス</span>
-                        <span className="text-sky-300">🤝仲間</span>
-                        <span className="text-cyan-300">📍クリックでピン</span>
+                        <span className="text-sky-300">仲間</span>
+                        <span className="text-cyan-300">クリックでピン</span>
                         {isAnyLabyrinthRealm && (() => {
                           const stairWorld = isInsideSecondLabyrinth
                             ? getSecondLabyrinthPortalWorld(secondLabyrinthLayout)
                             : getLabyrinthStairPortalWorld(labyrinthLayout);
                           return (
                             <span className="text-yellow-300 font-bold font-mono-num">
-                              🪜階段 {Math.round(Math.hypot(pos.x - stairWorld.x, pos.z - stairWorld.z))}m
+                              階段 {Math.round(Math.hypot(pos.x - stairWorld.x, pos.z - stairWorld.z))}m
                             </span>
                           );
                         })()}
@@ -7987,7 +8064,7 @@ export default function App() {
                             }`}
                             title="3Dフィールド上の仲間キャラクターの表示/非表示を切り替えます ([C]キー)"
                           >
-                            {showPartyAllies ? '🙈仲間非表示' : '👁️仲間表示'}
+                            {showPartyAllies ? '仲間非表示' : '仲間表示'}
                           </button>
                           <button
                             type="button"
@@ -8000,7 +8077,7 @@ export default function App() {
                             className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-amber-500 hover:text-slate-950 border border-rose-500/50 text-rose-200 text-[9px] font-bold cursor-pointer transition"
                             title="無限階層ボスラッシュ迷宮を第1層にリセットします"
                           >
-                            🔄迷宮リセット
+                            迷宮リセット
                           </button>
                         </div>
                       </div>
@@ -8016,7 +8093,7 @@ export default function App() {
                           }}
                           className="bg-emerald-700 hover:bg-emerald-600 text-white text-[10px] py-1 px-1 rounded font-bold cursor-pointer truncate"
                         >
-                          🏘️ 村
+                          村
                         </button>
                         <button
                           type="button"
@@ -8028,7 +8105,7 @@ export default function App() {
                           className="bg-cyan-600 hover:bg-cyan-500 text-slate-950 text-[10px] py-1 px-1 rounded font-extrabold cursor-pointer truncate"
                           title={`別画面の広大地下マップ『深淵の地下迷宮（全${LABYRINTH_TOTAL_FLOORS}階層）』へ移動`}
                         >
-                          🕳️ 地下{LABYRINTH_TOTAL_FLOORS}
+                          地下{LABYRINTH_TOTAL_FLOORS}
                         </button>
                         <button
                           type="button"
@@ -8040,7 +8117,7 @@ export default function App() {
                           className="bg-rose-700 hover:bg-rose-600 text-white text-[10px] py-1 px-1 rounded font-bold cursor-pointer truncate"
                           title="仕切り結界付きの『無限階層ボスラッシュ迷宮』へ移動"
                         >
-                          🔥 無限
+                          無限
                         </button>
                         <button
                           type="button"
@@ -8053,7 +8130,7 @@ export default function App() {
                           className="bg-fuchsia-600 hover:bg-fuchsia-500 text-white text-[10px] py-1 px-1 rounded font-extrabold cursor-pointer truncate"
                           title="極限レイドボス『アビス・バハムート』の祭壇へ挑む"
                         >
-                          🐉 レイド
+                          レイド
                         </button>
                         <button
                           type="button"
@@ -8065,7 +8142,7 @@ export default function App() {
                           className="bg-sky-500 hover:bg-sky-400 text-slate-950 text-[10px] py-1 px-1 rounded font-extrabold cursor-pointer truncate"
                           title="Google連携・SQLセーブ＆リセマラ初期化メニューを開く"
                         >
-                          💾 保存
+                          保存
                         </button>
                       </div>
                     </div>
@@ -8083,7 +8160,7 @@ export default function App() {
                       >
                         <div className="flex justify-between items-center gap-1.5">
                           <span className="font-extrabold text-sky-200 truncate">
-                            💎 氷晶の第二迷宮 B{curSecF}F / {SECOND_LABYRINTH_TOTAL_FLOORS}F
+                            氷晶の第二迷宮 B{curSecF}F / {SECOND_LABYRINTH_TOTAL_FLOORS}F
                           </span>
                           <span className="font-mono-num text-amber-300 font-bold shrink-0">
                             {secondLabyrinthFloorKills}/{secCfg.guardianCount}体
@@ -8194,8 +8271,8 @@ export default function App() {
                         </div>
                         <div className="mt-1 flex items-center justify-between text-[9px] text-slate-300">
                           <span>
-                            {labyrinthChestOpened ? '📦 宝箱開封済' : '📦 未開封の宝箱あり'} ·{' '}
-                            {labyrinthVillagerAided ? '🧑‍🌾 村人救出済' : '🧑‍🌾 迷いの村人探索可'}
+                            {labyrinthChestOpened ? '宝箱開封済' : '未開封の宝箱あり'} ·{' '}
+                            {labyrinthVillagerAided ? '村人救出済' : '迷いの村人探索可'}
                           </span>
                         </div>
 
@@ -8577,7 +8654,7 @@ export default function App() {
                         }}
                         className="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-amber-950/90 hover:bg-amber-900 border border-amber-400/80 text-amber-200 text-xs font-extrabold cursor-pointer whitespace-nowrap flex items-center gap-1"
                       >
-                        <span>🎖️ ロイヤルパス</span>
+                        <span>ロイヤルパス</span>
                         {getRoyalPassClaimableCount(player) > 0 && (
                           <span className="px-1.5 rounded bg-amber-400 text-slate-950 text-[10px] font-black tabular-nums">
                             {getRoyalPassClaimableCount(player)}
@@ -8593,7 +8670,7 @@ export default function App() {
                         }}
                         className="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-sky-950/90 hover:bg-sky-900 border border-sky-400/80 text-sky-200 text-xs font-extrabold cursor-pointer whitespace-nowrap flex items-center gap-1"
                       >
-                        <span>📆 ウィークリー</span>
+                        <span>ウィークリー</span>
                         {getClaimableWeeklyMissionCount(player) > 0 && (
                           <span className="px-1.5 rounded bg-sky-400 text-slate-950 text-[10px] font-black tabular-nums">
                             {getClaimableWeeklyMissionCount(player)}
@@ -8609,7 +8686,7 @@ export default function App() {
                         }}
                         className="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-rose-950/90 hover:bg-rose-900 border border-rose-400/80 text-rose-200 text-xs font-extrabold cursor-pointer whitespace-nowrap"
                       >
-                        💀 災厄ボス25
+                        災厄ボス25
                       </button>
                       <button
                         type="button"
@@ -8617,7 +8694,7 @@ export default function App() {
                         onClick={handleOpenBillingShop}
                         className="min-h-[38px] px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold cursor-pointer whitespace-nowrap shadow"
                       >
-                        💎 課金ショップ
+                        課金ショップ
                       </button>
                       <button
                         type="button"
@@ -8637,11 +8714,11 @@ export default function App() {
                   >
                     {(
                       [
-                        { id: 'all', label: `📋 すべて (${ALL_MENU_ITEMS.length})` },
-                        { id: 'adventure', label: '⚔️ 冒険・育成' },
-                        { id: 'world', label: '🗺️ 移動・イベント' },
-                        { id: 'life', label: '🌿 生活・図鑑' },
-                        { id: 'settings', label: '⚙️ 設定・アイテム' },
+                        { id: 'all', label: `すべて (${ALL_MENU_ITEMS.length})` },
+                        { id: 'adventure', label: '冒険・育成' },
+                        { id: 'world', label: '移動・イベント' },
+                        { id: 'life', label: '生活・図鑑' },
+                        { id: 'settings', label: '設定・アイテム' },
                       ] as const
                     ).map((tab) => (
                       <button
@@ -8683,7 +8760,7 @@ export default function App() {
                               : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
                           }`}
                         >
-                          📱 スマホ下統一
+                          スマホ下統一
                         </button>
                         <button
                           type="button"
@@ -8695,7 +8772,7 @@ export default function App() {
                               : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800'
                           }`}
                         >
-                          🖥️ PC通常表示
+                          PC通常表示
                         </button>
                       </div>
 
@@ -8705,7 +8782,7 @@ export default function App() {
                         </span>
                         {(
                           [
-                            { id: 'lite', label: '⚡軽量' },
+                            { id: 'lite', label: '軽量' },
                             { id: 'balanced', label: '標準' },
                             { id: 'high', label: '高画質' },
                           ] as const
@@ -8732,7 +8809,7 @@ export default function App() {
                           onClick={handleToggleShowPartyAllies}
                           className="min-h-[34px] px-2 py-1 rounded-lg text-[11px] font-bold bg-slate-900 border border-slate-700 text-sky-200 cursor-pointer whitespace-nowrap"
                         >
-                          {showPartyAllies ? '🤝仲間ON' : '🙈仲間OFF'}
+                          {showPartyAllies ? '仲間ON' : '仲間OFF'}
                         </button>
                         <button
                           type="button"
@@ -8743,7 +8820,7 @@ export default function App() {
                           }}
                           className="min-h-[34px] px-2 py-1 rounded-lg text-[11px] font-bold bg-slate-900 border border-slate-700 text-slate-200 cursor-pointer whitespace-nowrap"
                         >
-                          {muted ? '🔇消音' : '🔊音ON'}
+                          {muted ? '消音中' : '音声ON'}
                         </button>
                         <button
                           type="button"
@@ -8754,7 +8831,7 @@ export default function App() {
                           }}
                           className="min-h-[34px] px-2.5 py-1 rounded-lg text-[11px] font-extrabold bg-rose-900/80 hover:bg-rose-800 border border-rose-500/70 text-rose-100 cursor-pointer whitespace-nowrap"
                         >
-                          ⏸️ 一時停止
+                          一時停止
                         </button>
                       </div>
                     </div>
@@ -8770,7 +8847,7 @@ export default function App() {
                       <div className="bg-slate-950/90 border border-emerald-500/40 rounded-xl p-3 space-y-2">
                         <div className="flex items-center justify-between gap-2 flex-wrap">
                           <span className="text-xs font-extrabold text-emerald-300">
-                            🧪 戦闘アイテム即時使用・自動回復
+                            戦闘アイテム即時使用・自動回復
                           </span>
                           <button
                             type="button"
@@ -8786,7 +8863,7 @@ export default function App() {
                                 : 'bg-slate-900 border-slate-700 text-slate-300'
                             }`}
                           >
-                            💊 自動回復: {player.autoPotionEnabled ? 'ON' : 'OFF'}
+                            自動回復: {player.autoPotionEnabled ? 'ON' : 'OFF'}
                           </button>
                         </div>
                         <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
@@ -8825,7 +8902,7 @@ export default function App() {
                       <div className="bg-slate-950/90 border border-slate-700/80 rounded-xl p-3 space-y-2.5">
                         <div>
                           <div className="text-[11px] font-bold text-amber-300 mb-1.5">
-                            ⚔️ ワールド難易度
+                            ワールド難易度
                           </div>
                           <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                             {DIFFICULTY_TIERS.map((d) => (
@@ -8855,7 +8932,7 @@ export default function App() {
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-slate-800">
                           <div>
                             <div className="text-[11px] font-bold text-indigo-300 mb-1.5">
-                              📷 カメラ追従設定
+                              カメラ追従設定
                             </div>
                             <div className="flex items-center gap-1 flex-wrap">
                               {(
@@ -8907,7 +8984,7 @@ export default function App() {
 
                           <div>
                             <div className="text-[11px] font-bold text-sky-300 mb-1.5">
-                              🌦️ 天候＆時間帯
+                              天候＆時間帯
                             </div>
                             <div className="flex items-center gap-1 flex-wrap">
                               {WEATHER_CONFIGS.map((wc) => (
@@ -8921,7 +8998,7 @@ export default function App() {
                                       : 'bg-slate-900 border-slate-700 text-slate-300'
                                   }`}
                                 >
-                                  {wc.icon}{wc.label}
+                                  {wc.label}
                                 </button>
                               ))}
                               <button
@@ -8938,9 +9015,9 @@ export default function App() {
                             </div>
                             <div className="flex items-center gap-1 mt-1.5">
                               {[
-                                { t: 12, label: '☀️ 昼12時' },
-                                { t: 18, label: '🌇 夕18時' },
-                                { t: 0, label: '🌙 夜00時' },
+                                { t: 12, label: '昼12時' },
+                                { t: 18, label: '夕18時' },
+                                { t: 0, label: '夜00時' },
                               ].map((opt) => (
                                 <button
                                   key={opt.t}
@@ -8965,7 +9042,7 @@ export default function App() {
                                 : 'bg-slate-900 border-slate-700 text-slate-400'
                             }`}
                           >
-                            ⚡ FPS自動画質調整: {autoQualityEnabled ? 'ON' : 'OFF'}
+                            FPS自動画質調整: {autoQualityEnabled ? 'ON' : 'OFF'}
                           </button>
                           <button
                             type="button"
@@ -8973,7 +9050,7 @@ export default function App() {
                             onClick={() => handleOpenControlSettings()}
                             className="min-h-[36px] px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 border border-amber-200 text-[11px] font-extrabold cursor-pointer shadow"
                           >
-                            ⚙️ スマホ・PC操作＆サイズ詳細カスタマイズ
+                            スマホ・PC操作＆サイズ詳細カスタマイズ
                           </button>
                           <button
                             type="button"
@@ -8984,7 +9061,7 @@ export default function App() {
                                 : 'bg-slate-900 border-slate-700 text-slate-300'
                             }`}
                           >
-                            🎮 タッチ操作パッド: {touchControlsEnabled ? 'ON' : 'OFF'}
+                            タッチ操作パッド: {touchControlsEnabled ? 'ON' : 'OFF'}
                           </button>
                           <button
                             type="button"
@@ -8994,7 +9071,7 @@ export default function App() {
                             }}
                             className="min-h-[36px] px-2.5 py-1 rounded-lg bg-slate-900 border border-cyan-500/60 text-cyan-200 text-[11px] font-bold cursor-pointer"
                           >
-                            🎬 シネマモード(HUD最小化)
+                            シネマモード(HUD最小化)
                           </button>
                           <button
                             type="button"
@@ -9004,21 +9081,21 @@ export default function App() {
                             }}
                             className="min-h-[36px] px-2.5 py-1 rounded-lg bg-slate-900 border border-rose-500/60 text-rose-200 text-[11px] font-bold cursor-pointer"
                           >
-                            🔄 無限迷宮 第1層リセット
+                            無限迷宮 第1層リセット
                           </button>
                           <button
                             type="button"
                             onClick={() => handleOpenMenuModal('controls')}
                             className="min-h-[36px] px-2.5 py-1 rounded-lg bg-slate-900 border border-sky-500/60 text-sky-200 text-[11px] font-bold cursor-pointer"
                           >
-                            📱 操作ガイドを見る
+                            操作ガイドを見る
                           </button>
                           <button
                             type="button"
                             onClick={() => handleOpenMenuModal('cloudsave')}
                             className="min-h-[36px] px-2.5 py-1 rounded-lg bg-sky-500 text-slate-950 text-[11px] font-extrabold cursor-pointer"
                           >
-                            💾 SQLセーブ＆連携
+                            SQLセーブ＆連携
                           </button>
                         </div>
                       </div>
@@ -9036,7 +9113,7 @@ export default function App() {
                         }}
                         className="min-h-[40px] py-2 px-2 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white font-extrabold text-xs cursor-pointer"
                       >
-                        🏘️ サンクチュアリ村
+                        サンクチュアリ村
                       </button>
                       <button
                         type="button"
@@ -9046,7 +9123,7 @@ export default function App() {
                         }}
                         className="min-h-[40px] py-2 px-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-extrabold text-xs cursor-pointer"
                       >
-                        ❄️ 白銀の雪村
+                        白銀の雪村
                       </button>
                       <button
                         type="button"
@@ -9056,7 +9133,7 @@ export default function App() {
                         }}
                         className="min-h-[40px] py-2 px-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-extrabold text-xs cursor-pointer"
                       >
-                        🕳️ 第一迷宮({LABYRINTH_TOTAL_FLOORS}F)
+                        第一迷宮({LABYRINTH_TOTAL_FLOORS}F)
                       </button>
                       <button
                         type="button"
@@ -9066,7 +9143,7 @@ export default function App() {
                         }}
                         className="min-h-[40px] py-2 px-2 rounded-xl bg-sky-400 hover:bg-sky-300 text-slate-950 font-extrabold text-xs cursor-pointer"
                       >
-                        💎 第二迷宮({SECOND_LABYRINTH_TOTAL_FLOORS}F)
+                        第二迷宮({SECOND_LABYRINTH_TOTAL_FLOORS}F)
                       </button>
                       <button
                         type="button"
@@ -9076,7 +9153,7 @@ export default function App() {
                         }}
                         className="min-h-[40px] py-2 px-2 rounded-xl bg-rose-700 hover:bg-rose-600 text-white font-bold text-xs cursor-pointer"
                       >
-                        🔥 無限ボスラッシュ
+                        無限ボスラッシュ
                       </button>
                       <button
                         type="button"
@@ -9086,21 +9163,21 @@ export default function App() {
                         }}
                         className="min-h-[40px] py-2 px-2 rounded-xl bg-fuchsia-600 hover:bg-fuchsia-500 text-white font-extrabold text-xs cursor-pointer"
                       >
-                        🐉 レイドボス挑戦
+                        レイドボス挑戦
                       </button>
                       <button
                         type="button"
                         onClick={() => handleOpenMenuModal('christmas')}
                         className="min-h-[40px] py-2 px-2 rounded-xl bg-red-600 hover:bg-red-500 text-white font-extrabold text-xs cursor-pointer"
                       >
-                        🎄 聖夜祭イベント
+                        聖夜祭イベント
                       </button>
                       <button
                         type="button"
                         onClick={() => handleOpenMenuModal('worldmap')}
                         className="min-h-[40px] py-2 px-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-extrabold text-xs cursor-pointer"
                       >
-                        🗺️ 探索マップ転移
+                        探索マップ転移
                       </button>
                     </div>
                   )}
@@ -9330,10 +9407,10 @@ export default function App() {
               contextAction = {
                 label:
                   nearbyNpc.type === 'christmas'
-                    ? `🎄 ${nearbyNpc.name}`
+                    ? nearbyNpc.name
                     : nearbyNpc.type === 'astral'
-                    ? '🔭 天文台を開く'
-                    : `💬 ${nearbyNpc.name}と話す`,
+                    ? '天文台を開く'
+                    : `${nearbyNpc.name}と話す`,
                 accent: 'emerald',
                 onAction: () => {
                   setSelectedNpc(nearbyNpc);
@@ -9353,19 +9430,19 @@ export default function App() {
               !(isInsideSecondLabyrinth ? secondLabyrinthChestOpened : labyrinthChestOpened)
             ) {
               contextAction = {
-                label: '📦 宝箱を開ける',
+                label: '宝箱を開ける',
                 accent: 'amber',
                 onAction: handleOpenLabyrinthChest,
               };
             } else if (isAnyLabyrinthRealm && nearbyLabyrinthObject === 'villager') {
               contextAction = {
-                label: '🧑‍🌾 村人を助ける',
+                label: '村人を助ける',
                 accent: 'emerald',
                 onAction: handleAidLabyrinthVillager,
               };
             } else if (activeHunt && treasureCompass?.canDig) {
               contextAction = {
-                label: '⛏ 秘宝を発掘する',
+                label: '秘宝を発掘する',
                 accent: 'amber',
                 onAction: handleExcavateTreasure,
               };
@@ -9375,7 +9452,7 @@ export default function App() {
               Math.hypot(pos.x - INFINITE_ARENA_CENTER.x, pos.z - INFINITE_ARENA_CENTER.z) <= 32
             ) {
               contextAction = {
-                label: '🔥 無限階層へ入場',
+                label: '無限階層へ入場',
                 accent: 'rose',
                 onAction: () => handleTeleportZone('dungeon_arena'),
               };
@@ -9410,7 +9487,7 @@ export default function App() {
                     <div className="flex items-center justify-between gap-2 pb-1.5 mb-2 border-b border-slate-800">
                       <div className="min-w-0 flex items-center gap-1.5">
                         <span className="text-xs font-extrabold text-amber-300 truncate">
-                          🗺️ {currentZoneLabel}
+                          {currentZoneLabel}
                         </span>
                         <span className="text-[10px] font-mono-num text-sky-300 shrink-0">
                           {inGameClock}({inGamePeriod})
@@ -9471,7 +9548,7 @@ export default function App() {
                             }}
                             className="min-h-[34px] rounded-lg bg-emerald-700 text-white text-[10px] font-bold px-1.5 cursor-pointer whitespace-nowrap"
                           >
-                            🏘️ 村
+                            村
                           </button>
                           <button
                             type="button"
@@ -9481,7 +9558,7 @@ export default function App() {
                             }}
                             className="min-h-[34px] rounded-lg bg-cyan-600 text-slate-950 text-[10px] font-extrabold px-1.5 cursor-pointer whitespace-nowrap"
                           >
-                            🕳️ 地下1
+                            地下1
                           </button>
                           <button
                             type="button"
@@ -9491,7 +9568,7 @@ export default function App() {
                             }}
                             className="min-h-[34px] rounded-lg bg-sky-400 text-slate-950 text-[10px] font-extrabold px-1.5 cursor-pointer whitespace-nowrap"
                           >
-                            💎 地下2
+                            地下2
                           </button>
                           <button
                             type="button"
@@ -9501,7 +9578,7 @@ export default function App() {
                             }}
                             className="min-h-[34px] rounded-lg bg-rose-700 text-white text-[10px] font-bold px-1.5 cursor-pointer whitespace-nowrap"
                           >
-                            🔥 無限
+                            無限
                           </button>
                           <button
                             type="button"
@@ -9511,7 +9588,7 @@ export default function App() {
                             }}
                             className="min-h-[34px] rounded-lg bg-fuchsia-600 text-white text-[10px] font-bold px-1.5 cursor-pointer whitespace-nowrap"
                           >
-                            🐉 レイド
+                            レイド
                           </button>
                           <button
                             type="button"
@@ -9521,7 +9598,7 @@ export default function App() {
                             }}
                             className="min-h-[34px] rounded-lg bg-sky-500 text-slate-950 text-[10px] font-extrabold px-1.5 cursor-pointer whitespace-nowrap"
                           >
-                            💾 保存
+                            保存
                           </button>
                         </div>
 
@@ -9534,14 +9611,14 @@ export default function App() {
                             }}
                             className="px-2 py-1 rounded-lg bg-red-900/90 border border-red-400/70 text-amber-200 text-[10px] font-bold cursor-pointer whitespace-nowrap"
                           >
-                            🎄 聖夜祭
+                            聖夜祭
                           </button>
                           <button
                             type="button"
                             onClick={handleToggleShowPartyAllies}
                             className="px-2 py-1 rounded-lg bg-slate-800 border border-slate-600 text-sky-200 text-[10px] font-bold cursor-pointer whitespace-nowrap"
                           >
-                            {showPartyAllies ? '🤝 仲間ON' : '🙈 仲間OFF'}
+                            {showPartyAllies ? '仲間ON' : '仲間OFF'}
                           </button>
                           <button
                             type="button"
@@ -9551,7 +9628,7 @@ export default function App() {
                             }}
                             className="px-2 py-1 rounded-lg bg-slate-800 border border-slate-600 text-slate-200 text-[10px] font-bold cursor-pointer whitespace-nowrap"
                           >
-                            🖥️ PC表示
+                            PC表示
                           </button>
                         </div>
                       </div>
@@ -9776,7 +9853,7 @@ export default function App() {
                         }`}
                         title="特級回復ポーションを使用"
                       >
-                        💊{hiPotionCount}
+                        回復×{hiPotionCount}
                       </button>
                     )}
 
@@ -9795,7 +9872,7 @@ export default function App() {
                           : 'bg-slate-900 border-slate-700 text-cyan-200'
                       }`}
                     >
-                      🗺️マップ
+                      マップ
                     </button>
 
                     <button
@@ -9817,7 +9894,7 @@ export default function App() {
                       }`}
                       title="スマホ動作軽量化（軽量/標準）を切り替え"
                     >
-                      ⚡{QUALITY_LABELS[graphicsQuality]}
+                      {QUALITY_LABELS[graphicsQuality]}
                     </button>
 
                     <button
@@ -9836,7 +9913,7 @@ export default function App() {
                           : 'bg-slate-900 border-slate-700 text-sky-200'
                       }`}
                     >
-                      💬
+                      会話
                       {totalUnreadChats > 0 && (
                         <span className="ml-0.5 px-1 rounded bg-rose-500 text-white text-[9px] font-mono-num">
                           {totalUnreadChats}
@@ -9859,7 +9936,7 @@ export default function App() {
                       }`}
                       title="タッチ操作パッドの表示/非表示"
                     >
-                      🎮{touchControlsEnabled ? 'ON' : 'OFF'}
+                      パッド{touchControlsEnabled ? 'ON' : 'OFF'}
                     </button>
 
                     <button
@@ -9873,7 +9950,7 @@ export default function App() {
                       className="min-h-[38px] px-2 rounded-lg border border-amber-400/80 bg-amber-500/20 text-amber-200 text-[10px] font-extrabold cursor-pointer whitespace-nowrap shrink-0"
                       title="KaroPay課金ショップを開く"
                     >
-                      💎課金
+                      ショップ
                     </button>
 
                     <button
@@ -9887,7 +9964,7 @@ export default function App() {
                       className="min-h-[38px] px-2 rounded-lg border border-amber-400/70 bg-slate-900 text-amber-200 text-[10px] font-extrabold cursor-pointer whitespace-nowrap shrink-0"
                       title="ボタンサイズ・配置・感度を調整"
                     >
-                      ⚙️調整
+                      調整
                     </button>
                   </div>
 
@@ -9970,7 +10047,7 @@ export default function App() {
                 }`}
                 title="スマホ/タッチ操作用の移動スティック・ジャンプボタンを表示/非表示にします"
               >
-                🎮 操作パッド: {touchControlsEnabled ? 'ON' : 'OFF'}
+                操作パッド: {touchControlsEnabled ? 'ON' : 'OFF'}
               </button>
               <button
                 type="button"
@@ -9984,7 +10061,7 @@ export default function App() {
                 className="bg-slate-950/95 hover:bg-slate-800 border border-amber-400/60 text-amber-200 text-[11px] font-bold px-2.5 py-1 rounded-t-lg shadow-lg cursor-pointer whitespace-nowrap transition"
                 title="上画面をスッキリ開け、全UIを下画面にまとめたスマホ専用レイアウトへ切り替えます"
               >
-                📱 スマホ下画面UI
+                スマホ下画面UI
               </button>
               <button
                 type="button"
@@ -9997,7 +10074,7 @@ export default function App() {
                 className="bg-slate-950/95 hover:bg-slate-800 border border-sky-400/70 text-sky-200 text-[11px] font-bold px-2.5 py-1 rounded-t-lg shadow-lg cursor-pointer whitespace-nowrap transition"
                 title="PCキー配置・カメラ感度・スマホパッドの大きさをカスタマイズします"
               >
-                ⚙️ 操作カスタマイズ
+                操作カスタマイズ
               </button>
               {hudCollapsed && (
                 <button
@@ -10186,18 +10263,18 @@ export default function App() {
                         >
                           {justRemainSec > 0 && (
                             <span className="px-2 py-0.5 rounded bg-amber-400 text-slate-950 font-extrabold">
-                              ⚡ ジャスト回避カウンター ×1.5 ({justRemainSec.toFixed(1)}s)
+                              ジャスト回避カウンター ×1.5 ({justRemainSec.toFixed(1)}s)
                             </span>
                           )}
                           {player.buff && (
                             <span className="px-2 py-0.5 rounded bg-emerald-950 border border-emerald-400/60 text-emerald-200">
-                              🍖 {player.buff.name}
+                              {player.buff.name}
                               {player.buff.critBonus > 0 ? ` 会心+${player.buff.critBonus}%` : ''}
                             </span>
                           )}
                           {coopLinkBonus.linkedPeers > 0 && (
                             <span className="px-2 py-0.5 rounded bg-sky-950 border border-sky-400/60 text-sky-200">
-                              🤝 共闘リンク({coopLinkBonus.linkedPeers}人) EXP+{coopLinkBonus.expBonusPercent}% ATK+{coopLinkBonus.atkBonusPercent}%
+                              共闘リンク({coopLinkBonus.linkedPeers}人) EXP+{coopLinkBonus.expBonusPercent}% ATK+{coopLinkBonus.atkBonusPercent}%
                             </span>
                           )}
                         </div>
@@ -10270,7 +10347,7 @@ export default function App() {
                         }`}
                         title="HPが35%以下になったとき自動で特級回復ポーションを使用します"
                       >
-                        💊 自動回復: {player.autoPotionEnabled ? 'ON' : 'OFF'}
+                        自動回復: {player.autoPotionEnabled ? 'ON' : 'OFF'}
                       </button>
 
                       <span className="hidden sm:inline-block h-4 w-px bg-slate-700/80 mx-0.5" />
@@ -10287,7 +10364,7 @@ export default function App() {
                         className="px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/75 text-cyan-100 text-[11px] font-extrabold cursor-pointer transition whitespace-nowrap shrink-0"
                         title="スキルの入れ替え(スキルチェンジ)とレベル強化を開きます ([U]キー)"
                       >
-                        ⚡ スキル変更/強化
+                        スキル変更/強化
                       </button>
 
                       {commandSequence.length > 0 && (
@@ -10330,7 +10407,7 @@ export default function App() {
                           </span>
                         </div>
                         <div className="text-[11px] sm:text-xs font-extrabold text-white whitespace-nowrap truncate">
-                          ⚔️ 通常攻撃
+                          通常攻撃
                         </div>
                         <div className="text-[9px] text-emerald-200 whitespace-nowrap truncate">
                           MP0 · 連打始動
@@ -10447,7 +10524,7 @@ export default function App() {
                           </span>
                         </div>
                         <div className="text-[11px] sm:text-xs font-extrabold text-white whitespace-nowrap truncate">
-                          🌀 回避
+                          回避
                         </div>
                         <div className="text-[9px] text-cyan-200 whitespace-nowrap truncate">
                           無敵 · 反撃
@@ -10496,22 +10573,22 @@ export default function App() {
                         label: string;
                         badge?: number;
                       }> = [
-                        { id: 'worldmap', label: '🗺️ 探索マップ' },
-                        { id: 'daily', label: '📅 デイリー', badge: claimableDailyCount },
-                        { id: 'skills', label: '⚡ スキル' },
-                        { id: 'inventory', label: '🎒 持ち物' },
-                        { id: 'blacksmith', label: '⚒ 鍛冶・進化' },
-                        { id: 'party', label: '🤝 仲間・レイド' },
+                        { id: 'worldmap', label: '探索マップ' },
+                        { id: 'daily', label: 'デイリー', badge: claimableDailyCount },
+                        { id: 'skills', label: 'スキル' },
+                        { id: 'inventory', label: '持ち物' },
+                        { id: 'blacksmith', label: '鍛冶・進化' },
+                        { id: 'party', label: '仲間・レイド' },
                         {
                           id: 'boss_ranking',
-                          label: '🏆 ランキング',
+                          label: 'ランキング',
                           badge: weeklyBossRushStatus.claimableCount,
                         },
-                        { id: 'casino', label: '🎰 カジノ' },
-                        { id: 'christmas', label: '🎄 クリスマス' },
-                        { id: 'village', label: '🏘️ 村・迷宮' },
-                        { id: 'journal', label: '📜 戦績' },
-                        { id: 'controls', label: '⌨️ 操作' },
+                        { id: 'casino', label: 'カジノ' },
+                        { id: 'christmas', label: 'クリスマス' },
+                        { id: 'village', label: '村・迷宮' },
+                        { id: 'journal', label: '戦績' },
+                        { id: 'controls', label: '操作' },
                       ];
 
                       return dockBtns.map((btn) => (
@@ -10557,7 +10634,7 @@ export default function App() {
                           : 'bg-amber-950/80 hover:bg-amber-900 border-amber-400/70 text-amber-200'
                       }`}
                     >
-                      <span>🎖️ ロイヤルパス</span>
+                      <span>ロイヤルパス</span>
                       {getRoyalPassClaimableCount(player) > 0 && (
                         <span className="px-1.5 py-0.2 rounded bg-amber-400 text-slate-950 text-[10px] font-extrabold font-mono-num">
                           {getRoyalPassClaimableCount(player)}
@@ -10581,7 +10658,7 @@ export default function App() {
                           : 'bg-sky-950/80 hover:bg-sky-900 border-sky-400/70 text-sky-200'
                       }`}
                     >
-                      <span>📆 ウィークリー</span>
+                      <span>ウィークリー</span>
                       {getClaimableWeeklyMissionCount(player) > 0 && (
                         <span className="px-1.5 py-0.2 rounded bg-sky-400 text-slate-950 text-[10px] font-extrabold font-mono-num">
                           {getClaimableWeeklyMissionCount(player)}
@@ -10605,7 +10682,7 @@ export default function App() {
                           : 'bg-rose-950/80 hover:bg-rose-900 border-rose-400/70 text-rose-200'
                       }`}
                     >
-                      <span>💀 災厄ボス25</span>
+                      <span>災厄ボス25</span>
                     </button>
 
                     <button
@@ -10622,7 +10699,7 @@ export default function App() {
                           : 'bg-amber-500/20 hover:bg-amber-500/30 border-amber-400/70 text-amber-200'
                       }`}
                     >
-                      <span>💎 課金ショップ</span>
+                      <span>課金ショップ</span>
                       {player.vipPass?.active && (
                         <span className="px-1 rounded bg-amber-400 text-slate-950 text-[10px] font-black">
                           VIP
@@ -10641,7 +10718,7 @@ export default function App() {
                       }}
                       className="lg:hidden px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-sky-200 text-xs font-bold cursor-pointer whitespace-nowrap shrink-0 transition"
                     >
-                      💬 チャット
+                      チャット
                     </button>
                   </div>
                 </nav>

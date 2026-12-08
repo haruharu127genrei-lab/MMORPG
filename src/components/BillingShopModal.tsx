@@ -1,10 +1,42 @@
 import React, { useMemo, useState } from 'react';
 import {
+  CheckCircle2,
+  Coins,
+  Crown,
+  ExternalLink,
+  Gem,
+  Package,
+  Receipt,
+  Sparkles,
+  Ticket,
+} from 'lucide-react';
+import {
   BillingOrderRecord,
   BillingProductDefinition,
   isSafeKaroPayCheckoutUrl,
 } from '../game/billing';
 import type { PlayerState } from '../game/rules';
+
+function renderProductIcon(iconKey: string): React.ReactNode {
+  const cls = 'w-5 h-5';
+  switch (iconKey) {
+    case 'PACK':
+      return <Package className={cls} />;
+    case 'STONE':
+      return <Gem className={cls} />;
+    case 'CASINO':
+      return <Coins className={cls} />;
+    case 'LEGEND':
+      return <Sparkles className={cls} />;
+    case 'VIP':
+    case 'ROYAL_VIP':
+      return <Crown className={cls} />;
+    case 'PASS':
+      return <Ticket className={cls} />;
+    default:
+      return <Gem className={cls} />;
+  }
+}
 
 export interface BillingServerConfig {
   configured: boolean;
@@ -116,7 +148,7 @@ export const BillingShopModal: React.FC<BillingShopModalProps> = ({
         <div className="flex items-center justify-between gap-3 border-b border-slate-800 bg-slate-900 px-4 py-3">
           <div className="min-w-0">
             <h2 className="text-base sm:text-lg font-extrabold tracking-tight text-amber-300 flex items-center gap-2">
-              <span>💎</span>
+              <Gem className="w-5 h-5 shrink-0" />
               <span className="truncate">エセリア課金ショップ（KaroPay）</span>
             </h2>
             <p className="text-xs text-slate-400 mt-0.5">
@@ -160,7 +192,7 @@ export const BillingShopModal: React.FC<BillingShopModalProps> = ({
             <div className="rounded-xl border border-amber-500/50 bg-amber-950/35 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
               <div className="text-xs sm:text-sm">
                 <div className="font-extrabold text-amber-300 flex items-center gap-1.5">
-                  <span>👑</span>
+                  <Crown className="w-4 h-4 shrink-0" />
                   <span>{player.vipPass.planName} 有効中</span>
                 </div>
                 <div className="text-slate-300 text-xs mt-0.5 tabular-nums">
@@ -171,9 +203,10 @@ export const BillingShopModal: React.FC<BillingShopModalProps> = ({
                 href={safeManageUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="min-h-[40px] inline-flex items-center px-3 rounded-lg border border-amber-400/50 bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 text-xs font-bold"
+                className="min-h-[40px] inline-flex items-center gap-1 px-3 rounded-lg border border-amber-400/50 bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 text-xs font-bold"
               >
-                KaroPayサブスク管理 ↗
+                <span>KaroPayサブスク管理</span>
+                <ExternalLink className="w-3.5 h-3.5" />
               </a>
             </div>
           )}
@@ -182,7 +215,7 @@ export const BillingShopModal: React.FC<BillingShopModalProps> = ({
           {!config.configured && (
             <div className="rounded-xl border border-rose-500/45 bg-rose-950/40 px-3.5 py-3 text-xs sm:text-sm space-y-1">
               <div className="font-bold text-rose-200">
-                ⚠️ KaroPay決済キーがサーバー環境変数に設定されていません
+                KaroPay決済キーがサーバー環境変数に設定されていません
               </div>
               <p className="text-slate-300 leading-relaxed">
                 決済を有効にするには、管理者が環境変数（Settings → Secrets）に{' '}
@@ -257,19 +290,22 @@ export const BillingShopModal: React.FC<BillingShopModalProps> = ({
                     rel="noopener noreferrer"
                     className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs sm:text-sm"
                   >
-                    <span>💳 KaroPay決済ページを開く</span>
-                    <span>↗</span>
+                    <span>KaroPay決済ページを開く</span>
+                    <ExternalLink className="w-4 h-4" />
                   </a>
                 )}
                 <button
                   type="button"
                   disabled={busyKey !== null}
                   onClick={() => onVerifyOrder(activeOrder.orderId)}
-                  className="min-h-[44px] inline-flex items-center justify-center px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-xs sm:text-sm"
+                  className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-xs sm:text-sm"
                 >
-                  {busyKey === `verify:${activeOrder.orderId}`
-                    ? '照会中...'
-                    : '✅ 支払い完了を確認して受け取る'}
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>
+                    {busyKey === `verify:${activeOrder.orderId}`
+                      ? '照会中...'
+                      : '支払い完了を確認して受け取る'}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -288,24 +324,26 @@ export const BillingShopModal: React.FC<BillingShopModalProps> = ({
             <button
               type="button"
               onClick={() => setTab('packs')}
-              className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold border transition-colors ${
+              className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold border transition-colors inline-flex items-center gap-1.5 ${
                 tab === 'packs'
                   ? 'border-amber-400/70 bg-amber-500/20 text-amber-200'
                   : 'border-slate-800 bg-slate-900 text-slate-300 hover:bg-slate-800'
               }`}
             >
-              🎒 アイテム＆強化パック
+              <Package className="w-4 h-4" />
+              <span>パック・ロイヤルパス</span>
             </button>
             <button
               type="button"
               onClick={() => setTab('vip')}
-              className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold border transition-colors ${
+              className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold border transition-colors inline-flex items-center gap-1.5 ${
                 tab === 'vip'
                   ? 'border-amber-400/70 bg-amber-500/20 text-amber-200'
                   : 'border-slate-800 bg-slate-900 text-slate-300 hover:bg-slate-800'
               }`}
             >
-              👑 VIPパス＆月額サブスク
+              <Crown className="w-4 h-4" />
+              <span>月額・VIPパス</span>
             </button>
             <button
               type="button"
@@ -313,13 +351,14 @@ export const BillingShopModal: React.FC<BillingShopModalProps> = ({
                 setTab('history');
                 onRefreshOrders();
               }}
-              className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold border transition-colors flex items-center gap-1.5 ${
+              className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold border transition-colors inline-flex items-center gap-1.5 ${
                 tab === 'history'
                   ? 'border-amber-400/70 bg-amber-500/20 text-amber-200'
                   : 'border-slate-800 bg-slate-900 text-slate-300 hover:bg-slate-800'
               }`}
             >
-              <span>🧾 購入履歴</span>
+              <Receipt className="w-4 h-4" />
+              <span>購入履歴</span>
               {pendingOrdersCount > 0 && (
                 <span className="px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 text-[11px] font-extrabold tabular-nums">
                   {pendingOrdersCount}
@@ -340,8 +379,10 @@ export const BillingShopModal: React.FC<BillingShopModalProps> = ({
                   >
                     <div className="space-y-2">
                       <div className="flex items-start justify-between gap-2">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className="text-2xl shrink-0">{product.icon}</span>
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="w-9 h-9 rounded-lg border border-slate-700/80 bg-slate-950 text-amber-300 flex items-center justify-center shrink-0">
+                            {renderProductIcon(product.icon)}
+                          </span>
                           <div className="min-w-0">
                             <div className="font-extrabold text-sm sm:text-base text-white leading-snug">
                               {product.name}

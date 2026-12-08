@@ -16,7 +16,7 @@ import {
   CASINO_KAROPAY_MAX_COINS,
   CASINO_KAROPAY_MIN_COINS,
   CasinoCashoutRequest,
-  calculateKaroPayCashoutDollars,
+  computeBreakEvenCashoutQuote,
 } from '../game/billing';
 
 const CASHOUT_IDS_STORAGE_KEY = 'aetheria_casino_cashout_ids_v1';
@@ -85,15 +85,17 @@ export const CasinoModal: React.FC<CasinoModalProps> = ({
   const [tab, setTab] = useState<'slot' | 'highlow' | 'roulette' | 'exchange' | 'karopay'>('slot');
   const [betCoins, setBetCoins] = useState<number>(50);
 
-  // KaroPay Cashout state
+  // KaroPay Cashout state (50:50 break-even calibrated)
   const [karopayRecipient, setKaropayRecipient] = useState<string>('');
-  const [cashoutCoins, setCashoutCoins] = useState<number>(500);
+  const [cashoutCoins, setCashoutCoins] = useState<number>(CASINO_KAROPAY_MIN_COINS);
   const [cashoutBusy, setCashoutBusy] = useState<boolean>(false);
   const [cashoutFeedback, setCashoutFeedback] = useState<{
     type: 'success' | 'error' | 'info';
     text: string;
   } | null>(null);
   const [cashoutHistory, setCashoutHistory] = useState<CasinoCashoutRequest[]>([]);
+  const [serverBalanceFactor, setServerBalanceFactor] = useState<number>(1);
+  const [serverCashoutLabel, setServerCashoutLabel] = useState<string>('標準バランス（ごぶごぶ適正）');
 
   const loadStoredCashoutIds = useCallback((): string[] => {
     try {
@@ -141,6 +143,17 @@ export const CasinoModal: React.FC<CasinoModalProps> = ({
   useEffect(() => {
     if (tab === 'karopay') {
       void fetchCashoutHistory();
+      fetch('/api/ops/status', { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (typeof d?.serverBalanceFactor === 'number' && Number.isFinite(d.serverBalanceFactor)) {
+            setServerBalanceFactor(Math.max(0.5, Math.min(1, d.serverBalanceFactor)));
+          }
+          if (typeof d?.cashoutStatusLabel === 'string' && d.cashoutStatusLabel) {
+            setServerCashoutLabel(d.cashoutStatusLabel);
+          }
+        })
+        .catch(() => null);
     }
   }, [tab, fetchCashoutHistory]);
 
@@ -259,15 +272,15 @@ export const CasinoModal: React.FC<CasinoModalProps> = ({
       <div className="flex justify-between items-start gap-2 border-b border-slate-800 pb-3 mb-3 shrink-0">
         <div>
           <h3 className="font-bold text-base sm:text-lg text-amber-300">
-            🎰 エセリア・ロイヤルカジノ
+            エセリア・ロイヤルカジノ
           </h3>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-mono-num tabular-nums mt-1">
             <span className="text-amber-200 font-extrabold" data-testid="casino-coins-balance">
-              🪙 所持コイン: {coins.toLocaleString()} 枚
+              所持コイン: {coins.toLocaleString()} 枚
             </span>
             <span className="text-slate-400">/</span>
             <span className="text-emerald-300 font-bold">
-              💰 {player.gold.toLocaleString()} G
+              {player.gold.toLocaleString()} G
             </span>
             <button
               type="button"
@@ -302,11 +315,11 @@ export const CasinoModal: React.FC<CasinoModalProps> = ({
       <div className="grid grid-cols-5 gap-1.5 mb-3 shrink-0">
         {(
           [
-            { id: 'slot', label: '🎰 スロット' },
-            { id: 'highlow', label: '🃏 ハイ&ロー' },
-            { id: 'roulette', label: '🎡 ルーレット' },
-            { id: 'exchange', label: '🪙 交換/景品' },
-            { id: 'karopay', label: '💳 KaroPay換金' },
+            { id: 'slot', label: 'スロット' },
+            { id: 'highlow', label: 'ハイ&ロー' },
+            { id: 'roulette', label: 'ルーレット' },
+            { id: 'exchange', label: '交換/景品' },
+            { id: 'karopay', label: 'KaroPay換金' },
           ] as const
         ).map((t) => (
           <button
@@ -777,7 +790,25 @@ export const CasinoModal: React.FC<CasinoModalProps> = ({
         )}
 
         {tab === 'karopay' && (() => {
-          const previewDollars = calculateKaroPayCashoutDollars(cashoutCoins);
+          const playerSpentCoins = player.casinoTotalSpentCoins || 0;
+          const playerWonCoins = player.casinoTotalWonCoins || 0;
+          const localQuote = computeBreakEvenCashoutQuote(cashoutCoins, {
+            playerSpentCoins,
+            playerWonCoins,
+          });
+          const effectiveMult = Math.max(
+            0.5,
+            Math.min(1, Number((localQuote.consumptionFactor * serverBalanceFactor).toFixed(4)))
+          );
+          const previewDollars = Math.max(
+            1,
+            Math.floor((cashoutCoins / CASINO_KAROPAY_COINS_PER_DOLLAR) * effectiveMult)
+          );
+          const effectiveRate = Number((CASINO_KAROPAY_COINS_PER_DOLLAR / effectiveMult).toFixed(1));
+          const maxPreviewDollars =
+            coins >= CASINO_KAROPAY_MIN_COINS
+              ? Math.floor((coins / CASINO_KAROPAY_COINS_PER_DOLLAR) * effectiveMult)
+              : 0;
           const refundedSet = new Set(player.refundedCashoutIds || []);
 
           const handleSubmitKaroPayCashout = async (e: React.FormEvent) => {
@@ -806,6 +837,8 @@ export const CasinoModal: React.FC<CasinoModalProps> = ({
                   coinAmount: cashoutCoins,
                   karopayRecipient,
                   playerName: player.name || '冒険者',
+                  playerSpentCoins,
+                  playerWonCoins,
                 }),
               });
               const data = await res.json().catch(() => null);
@@ -822,7 +855,7 @@ export const CasinoModal: React.FC<CasinoModalProps> = ({
               setCashoutHistory((prev) => [reqRec, ...prev.filter((x) => x.cashoutId !== reqRec.cashoutId)]);
               setCashoutFeedback({
                 type: 'success',
-                text: `✅ ${reqRec.coinAmount.toLocaleString()} コイン → KaroPay $${reqRec.karopayDollars}（受取先: ${reqRec.karopayRecipient}）の換金申請を受け付けました！送金完了までしばらくお待ちください。`,
+                text: `${reqRec.coinAmount.toLocaleString()} コイン → KaroPay $${reqRec.karopayDollars.toLocaleString()}（受取先: ${reqRec.karopayRecipient}）の換金申請を受け付けました。送金完了までしばらくお待ちください。`,
               });
             } catch {
               setCashoutFeedback({
@@ -840,10 +873,10 @@ export const CasinoModal: React.FC<CasinoModalProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div className="text-sm font-extrabold text-emerald-300">
-                      💳 カジノコイン → KaroPay所持金へ換金
+                      カジノコイン → KaroPay所持金へ換金
                     </div>
-                    <p className="text-[11px] text-slate-300 mt-0.5">
-                      レート: {CASINO_KAROPAY_COINS_PER_DOLLAR} コイン = $1 (KaroPay) ・ 最低{' '}
+                    <p className="text-[11px] text-slate-300 mt-0.5 tabular-nums">
+                      基準レート: {CASINO_KAROPAY_COINS_PER_DOLLAR} コイン = $1（現在実効 {effectiveRate} 枚 = $1）・ 最低{' '}
                       {CASINO_KAROPAY_MIN_COINS.toLocaleString()} 枚〜上限{' '}
                       {CASINO_KAROPAY_MAX_COINS.toLocaleString()} 枚
                     </p>
@@ -851,14 +884,29 @@ export const CasinoModal: React.FC<CasinoModalProps> = ({
                   <div className="text-right text-xs font-mono-num tabular-nums">
                     <div className="text-slate-400">所持コイン</div>
                     <div className="font-extrabold text-amber-300">
-                      {coins.toLocaleString()} 枚 (最大 ${calculateKaroPayCashoutDollars(coins)})
+                      {coins.toLocaleString()} 枚 (目安 ${maxPreviewDollars.toLocaleString()})
                     </div>
                   </div>
                 </div>
 
+                {/* Break-Even Balance Status Bar */}
+                <div className="rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-[11px] text-slate-300 flex flex-wrap items-center justify-between gap-2 tabular-nums">
+                  <span>
+                    収支バランス調整:{' '}
+                    <strong className="text-emerald-300">
+                      {serverBalanceFactor < 0.99 ? serverCashoutLabel : localQuote.statusLabel}
+                    </strong>
+                  </span>
+                  <span>
+                    累計プレイ消費: <strong className="text-amber-300">{playerSpentCoins.toLocaleString()} 枚</strong>
+                    <span className="text-slate-500 mx-1">/</span>
+                    換金係数: <strong className="text-sky-300">{Math.round(effectiveMult * 100)}%</strong>
+                  </span>
+                </div>
+
                 {!cashoutEnabled && (
                   <div className="rounded-lg border border-amber-500/50 bg-amber-950/50 px-3 py-2 text-xs text-amber-200 font-bold">
-                    ⚠️ 現在、KaroPay換金受付は運営により一時停止されています。
+                    現在、KaroPay換金受付は運営により一時停止されています。
                   </div>
                 )}
 
@@ -881,27 +929,33 @@ export const CasinoModal: React.FC<CasinoModalProps> = ({
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between text-xs">
                       <label className="font-bold text-slate-200">
-                        換金するカジノコイン枚数（100枚単位）
+                        換金するカジノコイン枚数（{CASINO_KAROPAY_COINS_PER_DOLLAR}枚単位）
                       </label>
                       <span className="font-extrabold text-emerald-300 tabular-nums">
                         受取予定額: ${previewDollars.toLocaleString()} (KaroPay)
                       </span>
                     </div>
                     <div className="flex flex-wrap gap-1.5">
-                      {[500, 1000, 2500, 5000, 10000].map((preset) => (
-                        <button
-                          key={preset}
-                          type="button"
-                          onClick={() => setCashoutCoins(preset)}
-                          className={`min-h-[36px] px-2.5 rounded-lg border text-xs font-bold tabular-nums ${
-                            cashoutCoins === preset
-                              ? 'bg-emerald-500 text-slate-950 border-emerald-300'
-                              : 'bg-slate-950 text-slate-300 border-slate-700 hover:bg-slate-800'
-                          }`}
-                        >
-                          {preset.toLocaleString()}枚 (${preset / CASINO_KAROPAY_COINS_PER_DOLLAR})
-                        </button>
-                      ))}
+                      {[1000, 2000, 5000, 10000, 20000].map((preset) => {
+                        const presetUsd = Math.max(
+                          1,
+                          Math.floor((preset / CASINO_KAROPAY_COINS_PER_DOLLAR) * effectiveMult)
+                        );
+                        return (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => setCashoutCoins(preset)}
+                            className={`min-h-[36px] px-2.5 rounded-lg border text-xs font-bold tabular-nums ${
+                              cashoutCoins === preset
+                                ? 'bg-emerald-500 text-slate-950 border-emerald-300'
+                                : 'bg-slate-950 text-slate-300 border-slate-700 hover:bg-slate-800'
+                            }`}
+                          >
+                            {preset.toLocaleString()}枚 (${presetUsd.toLocaleString()})
+                          </button>
+                        );
+                      })}
                     </div>
                     <input
                       type="number"
@@ -942,7 +996,7 @@ export const CasinoModal: React.FC<CasinoModalProps> = ({
                       ? '申請送信中...'
                       : coins < cashoutCoins
                       ? `コイン不足 (要 ${cashoutCoins.toLocaleString()} 枚)`
-                      : `💳 ${cashoutCoins.toLocaleString()}枚を KaroPay $${previewDollars.toLocaleString()} に換金申請する`}
+                      : `${cashoutCoins.toLocaleString()}枚を KaroPay $${previewDollars.toLocaleString()} に換金申請する`}
                   </button>
                 </form>
               </div>
@@ -950,7 +1004,7 @@ export const CasinoModal: React.FC<CasinoModalProps> = ({
               {/* Cashout History */}
               <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-3 space-y-2">
                 <div className="flex items-center justify-between text-xs">
-                  <span className="font-bold text-slate-200">🧾 あなたのKaroPay換金履歴</span>
+                  <span className="font-bold text-slate-200">あなたのKaroPay換金履歴</span>
                   <button
                     type="button"
                     onClick={() => void fetchCashoutHistory()}
@@ -974,7 +1028,7 @@ export const CasinoModal: React.FC<CasinoModalProps> = ({
                         >
                           <div>
                             <span className="font-extrabold text-emerald-300 tabular-nums">
-                              ${item.karopayDollars}
+                              ${item.karopayDollars.toLocaleString()}
                             </span>
                             <span className="text-slate-400 ml-1.5">
                               ({item.coinAmount.toLocaleString()}枚 → {item.karopayRecipient})
@@ -1001,7 +1055,7 @@ export const CasinoModal: React.FC<CasinoModalProps> = ({
                               }`}
                             >
                               {item.status === 'paid'
-                                ? '✅ 送金完了'
+                                ? '送金完了'
                                 : item.status === 'rejected'
                                 ? alreadyRefunded
                                   ? '返還済'

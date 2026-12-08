@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { ArrowUp, Camera, Crosshair, Shield, Swords, Zap } from 'lucide-react';
 import {
   DEFAULT_MOBILE_CONTROL_SETTINGS,
   MobileControlSettings,
@@ -264,13 +265,14 @@ export const MobileTouchControls: React.FC<MobileTouchControlsProps> = ({
                   e.currentTarget.blur();
                   onToggleDash();
                 }}
-                className={`px-2 rounded-xl border font-extrabold shadow-lg cursor-pointer active:scale-95 whitespace-nowrap ${
+                className={`px-2 rounded-xl border font-extrabold shadow-lg cursor-pointer active:scale-95 whitespace-nowrap inline-flex items-center justify-center gap-1 ${
                   dashActive
                     ? 'bg-amber-400 border-amber-100 text-slate-950'
                     : 'bg-slate-950/85 border-slate-500/70 text-slate-200'
                 }`}
               >
-                💨{dashActive ? 'ON' : '走'}
+                <Zap className="w-3.5 h-3.5 shrink-0" />
+                <span>{dashActive ? 'ON' : '走'}</span>
               </button>
             )}
             {settings.showCameraResetButton && (
@@ -289,9 +291,10 @@ export const MobileTouchControls: React.FC<MobileTouchControlsProps> = ({
                   e.currentTarget.blur();
                   onResetCamera();
                 }}
-                className="px-2 rounded-xl bg-slate-950/85 border border-slate-500/70 text-slate-100 font-bold shadow-lg cursor-pointer active:scale-95 whitespace-nowrap"
+                className="px-2 rounded-xl bg-slate-950/85 border border-slate-500/70 text-slate-100 font-bold shadow-lg cursor-pointer active:scale-95 whitespace-nowrap inline-flex items-center justify-center gap-1"
               >
-                📷視点
+                <Camera className="w-3.5 h-3.5 shrink-0" />
+                <span>視点</span>
               </button>
             )}
           </div>
@@ -411,13 +414,14 @@ export const MobileTouchControls: React.FC<MobileTouchControlsProps> = ({
                   e.currentTarget.blur();
                   onCycleTargetLock();
                 }}
-                className={`px-2 rounded-xl border font-extrabold shadow-lg cursor-pointer active:scale-95 whitespace-nowrap ${
+                className={`px-2 rounded-xl border font-extrabold shadow-lg cursor-pointer active:scale-95 whitespace-nowrap inline-flex items-center justify-center gap-1 ${
                   targetLocked
                     ? 'bg-cyan-400 border-cyan-100 text-slate-950'
                     : 'bg-slate-950/85 border-slate-500/70 text-slate-100'
                 }`}
               >
-                🎯{targetLocked ? '中' : ''}
+                <Crosshair className="w-4 h-4 shrink-0" />
+                {targetLocked ? <span>中</span> : null}
               </button>
             )}
             {onDodge && (
@@ -437,13 +441,20 @@ export const MobileTouchControls: React.FC<MobileTouchControlsProps> = ({
                   e.currentTarget.blur();
                   onDodge();
                 }}
-                className={`px-2.5 rounded-2xl border-2 font-extrabold shadow-xl cursor-pointer active:scale-95 whitespace-nowrap font-mono-num ${
+                className={`px-2.5 rounded-2xl border-2 font-extrabold shadow-xl cursor-pointer active:scale-95 whitespace-nowrap font-mono-num inline-flex items-center justify-center gap-1 ${
                   dodgeCooldown > 0
                     ? 'bg-slate-900/90 border-slate-600 text-slate-400'
                     : 'bg-cyan-500/95 border-cyan-200 text-slate-950'
                 }`}
               >
-                {dodgeCooldown > 0 ? `${dodgeCooldown.toFixed(1)}s` : '🌀回避'}
+                {dodgeCooldown > 0 ? (
+                  `${dodgeCooldown.toFixed(1)}s`
+                ) : (
+                  <>
+                    <Shield className="w-3.5 h-3.5 shrink-0" />
+                    <span>回避</span>
+                  </>
+                )}
               </button>
             )}
             <button
@@ -461,9 +472,10 @@ export const MobileTouchControls: React.FC<MobileTouchControlsProps> = ({
                 e.currentTarget.blur();
                 onJump();
               }}
-              className="px-2.5 rounded-2xl bg-sky-500/95 border-2 border-sky-200/80 text-slate-950 font-extrabold shadow-xl cursor-pointer active:scale-95 whitespace-nowrap"
+              className="px-2.5 rounded-2xl bg-sky-500/95 border-2 border-sky-200/80 text-slate-950 font-extrabold shadow-xl cursor-pointer active:scale-95 whitespace-nowrap inline-flex items-center justify-center gap-1"
             >
-              🦘跳
+              <ArrowUp className="w-3.5 h-3.5 shrink-0" />
+              <span>跳</span>
             </button>
             {onNormalAttack && (
               <button
@@ -482,12 +494,7 @@ export const MobileTouchControls: React.FC<MobileTouchControlsProps> = ({
                 }}
                 className="px-3.5 rounded-2xl bg-emerald-400 border-2 border-emerald-100 text-slate-950 font-extrabold text-sm shadow-2xl cursor-pointer active:scale-95 whitespace-nowrap flex flex-col items-center justify-center"
               >
-                <span
-                  style={{ fontSize: `${Math.round(14 * Math.min(1.3, actionScale))}px` }}
-                  className="leading-none"
-                >
-                  ⚔️
-                </span>
+                <Swords className="w-4 h-4 shrink-0" />
                 <span
                   style={{ fontSize: `${actionFontPx}px` }}
                   className="font-black mt-0.5 leading-none"
@@ -520,13 +527,14 @@ export const MobileTouchControls: React.FC<MobileTouchControlsProps> = ({
                   e.currentTarget.blur();
                   onCycleTargetLock();
                 }}
-                className={`px-2.5 py-1.5 rounded-xl border font-bold shadow-lg cursor-pointer active:scale-95 whitespace-nowrap ${
+                className={`px-2.5 py-1.5 rounded-xl border font-bold shadow-lg cursor-pointer active:scale-95 whitespace-nowrap inline-flex items-center justify-center gap-1 ${
                   targetLocked
                     ? 'bg-cyan-500/90 border-cyan-200 text-slate-950'
                     : 'bg-slate-950/85 border-slate-500/70 text-slate-100'
                 }`}
               >
-                🎯 {targetLocked ? 'ロック中' : 'ロック'}
+                <Crosshair className="w-3.5 h-3.5 shrink-0" />
+                <span>{targetLocked ? 'ロック中' : 'ロック'}</span>
               </button>
             )}
             {settings.showCameraResetButton && (
@@ -543,9 +551,10 @@ export const MobileTouchControls: React.FC<MobileTouchControlsProps> = ({
                   e.currentTarget.blur();
                   onResetCamera();
                 }}
-                className="px-2.5 py-1.5 rounded-xl bg-slate-950/85 hover:bg-slate-800 active:scale-95 border border-slate-500/70 text-slate-100 font-bold shadow-lg cursor-pointer whitespace-nowrap"
+                className="px-2.5 py-1.5 rounded-xl bg-slate-950/85 hover:bg-slate-800 active:scale-95 border border-slate-500/70 text-slate-100 font-bold shadow-lg cursor-pointer whitespace-nowrap inline-flex items-center justify-center gap-1"
               >
-                📷 視点
+                <Camera className="w-3.5 h-3.5 shrink-0" />
+                <span>視点</span>
               </button>
             )}
             {settings.showDashButton && (
@@ -563,13 +572,14 @@ export const MobileTouchControls: React.FC<MobileTouchControlsProps> = ({
                   e.currentTarget.blur();
                   onToggleDash();
                 }}
-                className={`px-2.5 py-1.5 rounded-xl border font-extrabold shadow-lg cursor-pointer active:scale-95 whitespace-nowrap transition ${
+                className={`px-2.5 py-1.5 rounded-xl border font-extrabold shadow-lg cursor-pointer active:scale-95 whitespace-nowrap transition inline-flex items-center justify-center gap-1 ${
                   dashActive
                     ? 'bg-amber-500/90 border-amber-200 text-slate-950'
                     : 'bg-slate-950/85 border-slate-500/70 text-slate-200'
                 }`}
               >
-                💨 {dashActive ? '疾走ON' : '疾走'}
+                <Zap className="w-3.5 h-3.5 shrink-0" />
+                <span>{dashActive ? '疾走ON' : '疾走'}</span>
               </button>
             )}
           </div>
@@ -596,13 +606,20 @@ export const MobileTouchControls: React.FC<MobileTouchControlsProps> = ({
                   e.currentTarget.blur();
                   onDodge();
                 }}
-                className={`px-3.5 py-2 rounded-2xl border-2 font-extrabold shadow-xl cursor-pointer active:scale-95 whitespace-nowrap font-mono-num ${
+                className={`px-3.5 py-2 rounded-2xl border-2 font-extrabold shadow-xl cursor-pointer active:scale-95 whitespace-nowrap font-mono-num inline-flex items-center justify-center gap-1 ${
                   dodgeCooldown > 0
                     ? 'bg-slate-900/85 border-slate-600 text-slate-400'
                     : 'bg-emerald-500/90 hover:bg-emerald-400 border-emerald-200 text-slate-950'
                 }`}
               >
-                {dodgeCooldown > 0 ? `回避 ${dodgeCooldown.toFixed(1)}s` : '🌀 回避'}
+                {dodgeCooldown > 0 ? (
+                  `回避 ${dodgeCooldown.toFixed(1)}s`
+                ) : (
+                  <>
+                    <Shield className="w-4 h-4 shrink-0" />
+                    <span>回避</span>
+                  </>
+                )}
               </button>
             )}
             <button
@@ -620,9 +637,10 @@ export const MobileTouchControls: React.FC<MobileTouchControlsProps> = ({
                 e.currentTarget.blur();
                 onJump();
               }}
-              className="px-4 py-2 rounded-2xl bg-sky-500/90 hover:bg-sky-400 active:scale-95 border-2 border-sky-200/80 text-slate-950 font-extrabold shadow-xl cursor-pointer whitespace-nowrap"
+              className="px-4 py-2 rounded-2xl bg-sky-500/90 hover:bg-sky-400 active:scale-95 border-2 border-sky-200/80 text-slate-950 font-extrabold shadow-xl cursor-pointer whitespace-nowrap inline-flex items-center justify-center gap-1"
             >
-              🦘 ジャンプ
+              <ArrowUp className="w-4 h-4 shrink-0" />
+              <span>ジャンプ</span>
             </button>
           </div>
         </div>

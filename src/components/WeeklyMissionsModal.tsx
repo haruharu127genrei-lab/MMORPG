@@ -1,4 +1,5 @@
 import React from 'react';
+import { Award, Calendar, Check, Target } from 'lucide-react';
 import {
   WEEKLY_MISSIONS,
   ensureWeeklyMissionState,
@@ -39,7 +40,7 @@ export const WeeklyMissionsModal: React.FC<WeeklyMissionsModalProps> = ({
         <div className="flex items-center justify-between gap-3 border-b border-slate-800 bg-slate-900 px-4 py-3">
           <div className="min-w-0">
             <h2 className="text-base sm:text-lg font-extrabold text-sky-300 flex items-center gap-2">
-              <span>📆</span>
+              <Calendar className="w-5 h-5 shrink-0" />
               <span className="truncate">ウィークリーミッション（{state.weekKey}）</span>
             </h2>
             <p className="text-xs text-slate-400 mt-0.5">
@@ -65,9 +66,10 @@ export const WeeklyMissionsModal: React.FC<WeeklyMissionsModalProps> = ({
               onClose();
               onOpenRoyalPass();
             }}
-            className="min-h-[38px] px-3 rounded-lg border border-amber-400/60 bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 font-bold"
+            className="min-h-[38px] px-3 rounded-lg border border-amber-400/60 bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 font-bold inline-flex items-center gap-1.5"
           >
-            🎖️ ロイヤルパスを見る
+            <Award className="w-4 h-4 shrink-0" />
+            <span>ロイヤルパスを見る</span>
           </button>
         </div>
 
@@ -88,8 +90,10 @@ export const WeeklyMissionsModal: React.FC<WeeklyMissionsModalProps> = ({
                 }`}
               >
                 <div className="flex-1 min-w-0 space-y-1.5">
-                  <div className="flex items-center gap-2">
-                    <span className="text-xl shrink-0">{mission.icon}</span>
+                  <div className="flex items-center gap-2.5">
+                    <span className="w-8 h-8 rounded-lg border border-slate-700 bg-slate-950 text-sky-300 flex items-center justify-center shrink-0">
+                      {done ? <Check className="w-4 h-4 text-emerald-400" /> : <Target className="w-4 h-4" />}
+                    </span>
                     <div className="min-w-0">
                       <div className="font-extrabold text-sm text-white truncate">
                         {mission.title}
@@ -131,7 +135,7 @@ export const WeeklyMissionsModal: React.FC<WeeklyMissionsModalProps> = ({
                       : 'bg-slate-800 text-slate-500 cursor-not-allowed'
                   }`}
                 >
-                  {claimed ? '受取済み ✓' : done ? '報酬を受け取る' : '進行中'}
+                  {claimed ? '受取済み' : done ? '報酬を受け取る' : '進行中'}
                 </button>
               </div>
             );

@@ -765,6 +765,12 @@ interface MonsterEntity {
     scene.add(dirLight);
     scene.add(dirLight.target);
 
+    // Subtle cool back-rim light to sculpt character, NPC & enemy silhouettes without extra shadow cost
+    const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.46);
+    rimLight.position.set(-24, 26, -26);
+    rimLight.castShadow = false;
+    scene.add(rimLight);
+
     // Group overworld static geometry so entering the 30-Floor Labyrinth hides all overworld meshes
     const overworldGroup = new THREE.Group();
     scene.add(overworldGroup);
