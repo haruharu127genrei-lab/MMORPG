@@ -27,26 +27,19 @@ jobs:
       - name: Install Bubblewrap CLI
         run: npm install -g @bubblewrap/cli
 
-      - name: Configure Bubblewrap paths
+      - name: Configure Android SDK and Bubblewrap
         run: |
           SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           if [ ! -e "$SDK_DIR/tools" ] && [ -d "$SDK_DIR/cmdline-tools/latest" ]; then
             sudo ln -s "$SDK_DIR/cmdline-tools/latest" "$SDK_DIR/tools"
           fi
           mkdir -p ~/.bubblewrap
-          cat <<EOF > ~/.bubblewrap/config.json
-          {
-            "jdkPath": "$JAVA_HOME",
-            "androidSdkPath": "$SDK_DIR"
-          }
-          EOF
-          bubblewrap updateConfig --jdkPath="$JAVA_HOME" --androidSdkPath="$SDK_DIR"
+          printf '{"jdkPath":"%s","androidSdkPath":"%s"}\n' "$JAVA_HOME" "$SDK_DIR" > ~/.bubblewrap/config.json
           yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
 
-      - name: Generate temporary keystore (for testing)
+      - name: Generate temporary keystore
         run: |
-          keytool -genkey -v -keystore android.keystore \
-            -alias android \
+          keytool -genkey -v -keystore android.keystore -alias android \
             -keyalg RSA -keysize 2048 -validity 10000 \
             -storepass androidpass -keypass androidpass \
             -dname "CN=Aetheria, OU=Dev, O=Aetheria, L=Osaka, S=Osaka, C=JP"
@@ -56,78 +49,33 @@ jobs:
           BUBBLEWRAP_KEYSTORE_PASSWORD: androidpass
           BUBBLEWRAP_KEY_PASSWORD: androidpass
         run: |
-          cat <<'EOF' > /tmp/icon-server.cjs
-          const http = require('http');
-          const fs = require('fs');
-          const path = require('path');
-          const mime = { '.png': 'image/png', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml' };
-          const publicRoot = path.resolve('public');
-          const server = http.createServer((req, res) => {
-            const reqPath = (req.url || '/').split('?')[0].replace(/^\/+/, '');
-            const filePath = path.resolve(publicRoot, reqPath);
-            if (!filePath.startsWith(publicRoot) || !fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
-              res.writeHead(404);
-              res.end('Not Found');
-              return;
-            }
-            const ext = path.extname(filePath).toLowerCase();
-            res.writeHead(200, { 'Content-Type': mime[ext] || 'application/octet-stream' });
-            fs.createReadStream(filePath).pipe(res);
-          });
-          server.listen(8787, '127.0.0.1');
-          EOF
+          SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export ANDROID_HOME="$SDK_DIR"
+          export ANDROID_SDK_ROOT="$SDK_DIR"
 
-          node /tmp/icon-server.cjs &
-          ICON_SERVER_PID=$!
-          trap "kill $ICON_SERVER_PID 2>/dev/null || true" EXIT
+          node -e "const h=require('http'),f=require('fs'),p=require('path'),m={'.png':'image/png','.json':'application/json'};h.createServer((q,s)=>{const fp=p.resolve('public',(q.url||'/').split('?')[0].replace(/^\/+/,''));if(!fp.startsWith(p.resolve('public'))||!f.existsSync(fp)){s.writeHead(404);return s.end();}s.writeHead(200,{'Content-Type':m[p.extname(fp)]||'application/octet-stream'});f.createReadStream(fp).pipe(s);}).listen(8787,'127.0.0.1');" &
+          ICON_PID=$!
+          trap "kill $ICON_PID 2>/dev/null || true" EXIT
+          for i in $(seq 1 20); do curl -sf http://127.0.0.1:8787/pwa-512x512.png >/dev/null && break; sleep 0.5; done
 
-          for i in $(seq 1 20); do
-            if curl -sf http://127.0.0.1:8787/pwa-512x512.png > /dev/null; then
-              break
-            fi
-            sleep 0.5
-          done
-
-          cat <<'EOF' > /tmp/patch-twa-icons.cjs
-          const fs = require('fs');
-          const m = JSON.parse(fs.readFileSync('twa-manifest.json', 'utf8'));
-          m.iconUrl = 'http://127.0.0.1:8787/pwa-512x512.png';
-          m.maskableIconUrl = 'http://127.0.0.1:8787/pwa-maskable-512x512.png';
-          m.webManifestUrl = 'http://127.0.0.1:8787/manifest.json';
-          fs.writeFileSync('twa-manifest.json', JSON.stringify(m, null, 2));
-          EOF
-          node /tmp/patch-twa-icons.cjs
+          node -e "const f=require('fs'),m=JSON.parse(f.readFileSync('twa-manifest.json','utf8'));m.iconUrl='http://127.0.0.1:8787/pwa-512x512.png';m.maskableIconUrl='http://127.0.0.1:8787/pwa-maskable-512x512.png';m.webManifestUrl='http://127.0.0.1:8787/manifest.json';f.writeFileSync('twa-manifest.json',JSON.stringify(m,null,2));"
 
           bubblewrap update --skipVersionUpgrade
-          bubblewrap build --skipPwaValidation
 
-      - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: aetheria-apk
-          path: app-release-signed.apk
-          ICON_SERVER_PID=$!
-          trap "kill $ICON_SERVER_PID 2>/dev/null || true" EXIT
-
-          for i in $(seq 1 20); do
-            if curl -sf http://127.0.0.1:8787/pwa-512x512.png > /dev/null; then
-              break
+          if ! bubblewrap build --skipPwaValidation; then
+            echo "Falling back to direct Gradle release build and apksigner..."
+            chmod +x ./gradlew
+            ./gradlew assembleRelease
+            BT_DIR=$(ls -d "$SDK_DIR"/build-tools/* | sort -V | tail -n 1)
+            UNSIGNED_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
+            if [ ! -f "$UNSIGNED_APK" ]; then
+              UNSIGNED_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
             fi
-            sleep 0.5
-          done
-
-          cat <<'EOF' > /tmp/patch-twa-icons.cjs
-          const fs = require('fs');
-          const m = JSON.parse(fs.readFileSync('twa-manifest.json', 'utf8'));
-          m.iconUrl = 'http://127.0.0.1:8787/pwa-512x512.png';
-          m.maskableIconUrl = 'http://127.0.0.1:8787/pwa-maskable-512x512.png';
-          m.webManifestUrl = 'http://127.0.0.1:8787/manifest.json';
-          fs.writeFileSync('twa-manifest.json', JSON.stringify(m, null, 2));
-          EOF
-          node /tmp/patch-twa-icons.cjs
-
-          bubblewrap update --skipVersionUpgrade
-          bubblewrap build --skipPwaValidation
+            "$BT_DIR/zipalign" -f -p 4 "$UNSIGNED_APK" app-release-aligned.apk
+            "$BT_DIR/apksigner" sign --ks android.keystore --ks-key-alias android \
+              --ks-pass pass:androidpass --key-pass pass:androidpass \
+              --out app-release-signed.apk app-release-aligned.apk
+          fi
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
