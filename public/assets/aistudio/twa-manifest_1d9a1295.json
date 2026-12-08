@@ -1,0 +1,21 @@
+{
+  "packageId": "app.aetheriaonline.mmorpg",
+  "host": "ais-dev-ysyvt5j5sh6qtehfho5gjw-72652953159.asia-southeast1.run.app",
+  "name": "Aetheria Online - 3D MMORPG",
+  "launcherName": "Aetheria",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "themeColor": "#0c142e",
+  "themeColorDark": "#0a1024",
+  "navigationColor": "#0a1024",
+  "backgroundColor": "#0a1024",
+  "startUrl": "/?source=twa",
+  "iconUrl": "https://ais-dev-ysyvt5j5sh6qtehfho5gjw-72652953159.asia-southeast1.run.app/pwa-512x512.png",
+  "maskableIconUrl": "https://ais-dev-ysyvt5j5sh6qtehfho5gjw-72652953159.asia-southeast1.run.app/pwa-maskable-512x512.png",
+  "webManifestUrl": "https://ais-dev-ysyvt5j5sh6qtehfho5gjw-72652953159.asia-southeast1.run.app/manifest.json",
+  "fullScopeUrl": "https://ais-dev-ysyvt5j5sh6qtehfho5gjw-72652953159.asia-southeast1.run.app/",
+  "fallbackType": "customtabs",
+  "minSdkVersion": 24,
+  "appVersionName": "1.0.0",
+  "appVersionCode": 1
+}
