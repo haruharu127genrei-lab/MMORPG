@@ -954,6 +954,41 @@ async function startServer() {
     });
   });
 
+  // Explicitly serve core PWA icons & manifest with exact Content-Type in both dev and production
+  // so Bubblewrap/TWA crawlers never receive SPA text/html fallbacks.
+  const pwaStaticAssets: Record<string, string> = {
+    '/manifest.json': 'application/json; charset=utf-8',
+    '/pwa-192x192.png': 'image/png',
+    '/pwa-512x512.png': 'image/png',
+    '/pwa-maskable-512x512.png': 'image/png',
+    '/apple-touch-icon.png': 'image/png',
+    '/icon.svg': 'image/svg+xml',
+  };
+  for (const [routePath, contentType] of Object.entries(pwaStaticAssets)) {
+    app.get(routePath, (_req, res, next) => {
+      const fileName = routePath.slice(1);
+      const candidates =
+        process.env.NODE_ENV === 'production'
+          ? [path.join(__dirname, 'dist', fileName), path.join(__dirname, 'public', fileName)]
+          : [path.join(__dirname, 'public', fileName), path.join(__dirname, 'dist', fileName)];
+      const found = candidates.find((p) => {
+        try {
+          return fs.existsSync(p) && fs.statSync(p).isFile();
+        } catch {
+          return false;
+        }
+      });
+      if (!found) {
+        return next();
+      }
+      res.setHeader('Content-Type', contentType);
+      if (routePath === '/manifest.json') {
+        res.setHeader('Cache-Control', 'no-cache');
+      }
+      return res.sendFile(found);
+    });
+  }
+
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: {
@@ -971,20 +1006,26 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(__dirname, 'dist');
-    app.use(
-      express.static(distPath, {
-        setHeaders: (res, filePath) => {
-          if (
-            filePath.endsWith('sw.js') ||
-            filePath.endsWith('manifest.json') ||
-            filePath.endsWith('manifest.webmanifest') ||
-            filePath.endsWith('index.html')
-          ) {
-            res.setHeader('Cache-Control', 'no-cache');
-          }
-        },
-      })
-    );
+    const publicPath = path.join(__dirname, 'public');
+    const staticOptions = {
+      setHeaders: (res: express.Response, filePath: string) => {
+        if (filePath.endsWith('.png')) {
+          res.setHeader('Content-Type', 'image/png');
+        } else if (filePath.endsWith('manifest.json') || filePath.endsWith('manifest.webmanifest')) {
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        }
+        if (
+          filePath.endsWith('sw.js') ||
+          filePath.endsWith('manifest.json') ||
+          filePath.endsWith('manifest.webmanifest') ||
+          filePath.endsWith('index.html')
+        ) {
+          res.setHeader('Cache-Control', 'no-cache');
+        }
+      },
+    };
+    app.use(express.static(distPath, staticOptions));
+    app.use(express.static(publicPath, staticOptions));
     app.get('*', (req, res, next) => {
       if (
         req.path.startsWith('/api/') ||
@@ -993,6 +1034,9 @@ async function startServer() {
         req.path.startsWith('/.well-known/')
       ) {
         return next();
+      }
+      if (/\.(png|jpe?g|webp|gif|svg|ico|json|webmanifest|js|css|map|woff2?|apk)$/i.test(req.path)) {
+        return res.status(404).end();
       }
       res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distPath, 'index.html'));
