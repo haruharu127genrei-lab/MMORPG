@@ -1,51 +1,4 @@
-name: Build TWA APK
-
-on:
-  workflow_dispatch:
-  push:
-    branches: [ main ]
-
-jobs:
-  build:
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-
-      - name: Setup Java 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '17'
-
-      - name: Install Bubblewrap CLI
-        run: npm install -g @bubblewrap/cli
-
-      - name: Configure Bubblewrap paths
-        run: |
-          mkdir -p ~/.bubblewrap
-          cat <<EOF > ~/.bubblewrap/config.json
-          {
-            "jdkPath": "$JAVA_HOME",
-            "androidSdkPath": "$ANDROID_HOME"
-          }
-          EOF
-
-      - name: Generate temporary keystore (for testing)
-        run: |
-          keytool -genkey -v -keystore android.keystore \
-            -alias android \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -storepass androidpass -keypass androidpass \
-            -dname "CN=Aetheria, OU=Dev, O=Aetheria, L=Osaka, S=Osaka, C=JP"
-
-      - name: Generate Android project & Build APK
+- name: Generate Android project & Build APK
         env:
           BUBBLEWRAP_KEYSTORE_PASSWORD: androidpass
           BUBBLEWRAP_KEY_PASSWORD: androidpass
@@ -94,9 +47,3 @@ jobs:
 
           bubblewrap update --skipVersionUpgrade
           bubblewrap build --skipPwaValidation
-
-      - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: aetheria-apk
-          path: app-release-signed.apk
