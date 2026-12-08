@@ -98,6 +98,13 @@ import {
   computeTreasureCompass,
   getWeeklyDayModifiers,
 } from './rules';
+import {
+  BossGimmickType,
+  BOSS_GIMMICK_META,
+  getCalamityBossById,
+  pickBossGimmick,
+  pickRandomSummonMonsters,
+} from './bossCatalog';
 import { soundFX } from './sound';
 import {
   GraphicsQuality,
@@ -108,6 +115,11 @@ import {
   detectSmartphoneDevice,
   getRenderPerformanceProfile,
 } from './quality';
+import {
+  ControlPreferences,
+  DEFAULT_CONTROL_PREFERENCES,
+  getCameraZoomForDistance,
+} from './controlSettings';
 
 export type { GraphicsQuality, AutoQualityAdjustment };
 export type VisualStyle = '2.5d' | '3d';
@@ -203,6 +215,7 @@ export interface WorldApi {
   spawnRaidBoss: () => void;
   spawnSantaBoss: (defeatedCountOverride?: number) => void;
   spawnNamahageBoss: () => boolean;
+  spawnCalamityBoss: (bossId: string) => boolean;
   startInfiniteBossFloor: (floor: number) => void;
   startLabyrinthFloor: (floor: number) => void;
   startSecondLabyrinthFloor: (floor: number) => void;
@@ -255,6 +268,7 @@ interface WorldCanvasProps {
   activeTreasureHunt?: ActiveTreasureHunt | null;
   constellationMoveSpeedPct?: number;
   activeRadarPin?: RadarPinState | null;
+  controlPrefs?: ControlPreferences;
   remotePeers: RemotePeerState[];
   worldApiRef: React.MutableRefObject<WorldApi | null>;
   radarCanvasRef?: React.RefObject<HTMLCanvasElement | null>;
@@ -282,7 +296,8 @@ interface WorldCanvasProps {
     infiniteFloorCleared?: number,
     labyrinthFloorHit?: number,
     isMiniBoss?: boolean,
-    isSecondLabyrinth?: boolean
+    isSecondLabyrinth?: boolean,
+    calamityBossId?: string
   ) => void;
   onPartBreak: (partName: string) => void;
   onNodeGather: (nodeName: string) => void;
@@ -295,6 +310,13 @@ interface WorldCanvasProps {
   onRaidBossAutoSpawn?: (bossName: string) => void;
   onMonsterAiEvent?: (monsterName: string, event: 'flee' | 'reinforce', count?: number) => void;
   onInfiniteBossGimmick?: (gimmick: 'evade' | 'summon', bossName: string, floor: number, count?: number) => void;
+  onCalamityBossGimmick?: (event: {
+    gimmick: BossGimmickType;
+    bossId: string;
+    bossName: string;
+    durationSec: number;
+    count?: number;
+  }) => void;
   onDodgeStateChange?: (state: { cooldownRemaining: number; isDodging: boolean }) => void;
   onJustDodge?: (sourceName: string) => void;
   onLockedTargetUpdate?: (target: LockedTargetHudState | null) => void;
@@ -337,6 +359,12 @@ interface MonsterEntity {
   isReinforcement: boolean;
   summonCooldown?: number;
   evadeDashTimer?: number;
+  calamityBossId?: string;
+  calamityGimmicks?: BossGimmickType[];
+  calamityGimmickCooldown?: number;
+  calamityGimmickIntervalSec?: number;
+  calamityAtkOverride?: number;
+  reflectTimer?: number;
 }
 
   interface NodeEntity {
@@ -397,6 +425,7 @@ interface MonsterEntity {
     activeTreasureHunt = null,
     constellationMoveSpeedPct = 0,
     activeRadarPin = null,
+    controlPrefs = DEFAULT_CONTROL_PREFERENCES,
     remotePeers,
     worldApiRef,
     radarCanvasRef,
@@ -426,6 +455,7 @@ interface MonsterEntity {
     onRaidBossAutoSpawn,
     onMonsterAiEvent,
     onInfiniteBossGimmick,
+    onCalamityBossGimmick,
     onDodgeStateChange,
     onJustDodge,
     onLockedTargetUpdate,
@@ -468,6 +498,7 @@ interface MonsterEntity {
       activeTreasureHunt,
       constellationMoveSpeedPct,
       activeRadarPin,
+      controlPrefs,
       remotePeers,
       radarCanvasRef,
       coordsTextRef,
@@ -496,6 +527,7 @@ interface MonsterEntity {
       onRaidBossAutoSpawn,
       onMonsterAiEvent,
       onInfiniteBossGimmick,
+      onCalamityBossGimmick,
       onDodgeStateChange,
       onJustDodge,
       onLockedTargetUpdate,
@@ -537,6 +569,7 @@ interface MonsterEntity {
         activeTreasureHunt,
         constellationMoveSpeedPct,
         activeRadarPin,
+        controlPrefs,
         remotePeers,
         radarCanvasRef,
         coordsTextRef,
@@ -565,6 +598,7 @@ interface MonsterEntity {
         onRaidBossAutoSpawn,
         onMonsterAiEvent,
         onInfiniteBossGimmick,
+        onCalamityBossGimmick,
         onDodgeStateChange,
         onJustDodge,
         onLockedTargetUpdate,
@@ -632,6 +666,7 @@ interface MonsterEntity {
       onRaidBossAutoSpawn,
       onMonsterAiEvent,
       onInfiniteBossGimmick,
+      onCalamityBossGimmick,
       onDodgeStateChange,
       onJustDodge,
       onLockedTargetUpdate,
@@ -2086,6 +2121,13 @@ interface MonsterEntity {
             m.hitFlashTimer = 0.08;
             stateRef.current.onDamageDealt?.(actualDmg, m.name, isCrit, false);
 
+            // Calamity Boss Damage Reflect Barrier bounces 35% damage back!
+            if (m.reflectTimer && m.reflectTimer > 0 && actualDmg > 0) {
+              const reflectedDmg = Math.max(12, Math.min(450, Math.round(actualDmg * 0.35)));
+              stateRef.current.onPlayerDamage(reflectedDmg, `${m.name}の反射バリア`);
+              spawnParticles(playerModel.group.position, 0xfef08a, 10);
+            }
+
             // Knockback impulse on non-boss
             _vecA.subVectors(m.group.position, playerModel.group.position).setY(0).normalize();
             m.group.position.addScaledVector(_vecA, m.isBoss ? 0.18 : 0.9);
@@ -2135,7 +2177,8 @@ interface MonsterEntity {
                 m.infiniteFloor,
                 m.secondLabyrinthFloor ?? m.labyrinthFloor,
                 m.isMiniBoss,
-                Boolean(m.secondLabyrinthFloor)
+                Boolean(m.secondLabyrinthFloor),
+                m.calamityBossId
               );
               if (m.isBoss) {
                 syncBossHud(undefined);
@@ -2368,6 +2411,70 @@ interface MonsterEntity {
         soundFX.playBossSpawn();
       },
 
+      spawnCalamityBoss: (bossId: string) => {
+        const def = getCalamityBossById(bossId);
+        if (!def) return false;
+        // Remove previous calamity boss & its reinforcement minions so the fight stays crisp
+        for (let i = monsters.length - 1; i >= 0; i--) {
+          const existing = monsters[i];
+          if (existing.calamityBossId || (existing.isReinforcement && !existing.infiniteFloor && !existing.labyrinthFloor)) {
+            scene.remove(existing.group);
+            (existing.telegraphRing.material as THREE.Material).dispose();
+            monsters.splice(i, 1);
+          }
+        }
+        // Position the boss 16m ahead of the player (or outside village safe zone)
+        const forwardAng = playerModel.group.rotation.y;
+        let sx = playerModel.group.position.x + Math.sin(forwardAng) * 16;
+        let sz = playerModel.group.position.z + Math.cos(forwardAng) * 16;
+        const safe = keepOutSafeZones(sx, sz);
+        sx = THREE.MathUtils.clamp(safe.x, -220, 220);
+        sz = THREE.MathUtils.clamp(safe.z, -220, 220);
+        const beforeLen = monsters.length;
+        spawnMonsterEntity('boss', 0, false, undefined, undefined, false, { x: sx, z: sz });
+        if (monsters.length > beforeLen) {
+          const spawned = monsters[monsters.length - 1];
+          const diffCfg =
+            DIFFICULTY_TIERS.find((d) => d.id === stateRef.current.difficulty) || DIFFICULTY_TIERS[1];
+          const scaledHp = Math.round(def.baseHp * diffCfg.enemyHpMult);
+          spawned.name = def.name;
+          spawned.hp = scaledHp;
+          spawned.maxHp = scaledHp;
+          spawned.calamityBossId = def.id;
+          spawned.calamityGimmicks = def.gimmicks.slice();
+          spawned.calamityGimmickIntervalSec = def.gimmickIntervalSec;
+          spawned.calamityGimmickCooldown = 3.0;
+          spawned.calamityAtkOverride = def.baseAtk;
+          spawned.reflectTimer = 0;
+          spawned.group.scale.setScalar(def.scale);
+          // Apply distinct body & accent tint per boss so all 25 look unique
+          let meshIdx = 0;
+          spawned.group.traverse((obj) => {
+            if ((obj as THREE.Mesh).isMesh && obj !== spawned.telegraphRing) {
+              const mesh = obj as THREE.Mesh;
+              if (mesh.material && !Array.isArray(mesh.material)) {
+                const cloned = (mesh.material as THREE.MeshStandardMaterial).clone();
+                if (cloned.color) {
+                  cloned.color.setHex(meshIdx % 2 === 0 ? def.bodyColorHex : def.accentColorHex);
+                }
+                if (cloned.emissive && meshIdx % 2 === 1) {
+                  cloned.emissive.setHex(def.accentColorHex);
+                  cloned.emissiveIntensity = 0.45;
+                }
+                mesh.material = cloned;
+                meshIdx++;
+              }
+            }
+          });
+          syncBossHud(spawned);
+          spawnParticles(_vecA.set(sx, 2.0, sz), def.accentColorHex, 28);
+          cameraTrauma = 0.72;
+          soundFX.playBossSpawn();
+          return true;
+        }
+        return false;
+      },
+
       triggerRemoteAction: (rx, ry, rz, colorHex, radius) => {
         const ringMat = new THREE.MeshBasicMaterial({
           color: colorHex || 0xf59e0b,
@@ -2420,7 +2527,8 @@ interface MonsterEntity {
             targetBoss.infiniteFloor,
             targetBoss.secondLabyrinthFloor ?? targetBoss.labyrinthFloor,
             targetBoss.isMiniBoss,
-            Boolean(targetBoss.secondLabyrinthFloor)
+            Boolean(targetBoss.secondLabyrinthFloor),
+            targetBoss.calamityBossId
           );
         } else {
           syncBossHud(targetBoss);
@@ -2547,7 +2655,8 @@ interface MonsterEntity {
         if (preset === 'reset') {
           targetCameraYaw = (playerModel.group.rotation.y + Math.PI) % (Math.PI * 2);
           targetCameraPitch = 0.44;
-          targetCameraZoom = 1.0;
+          const distPreset = stateRef.current.controlPrefs?.pc.defaultCameraDistance || 'normal';
+          targetCameraZoom = getCameraZoomForDistance(distPreset);
         } else if (preset === 'action') {
           targetCameraPitch = 0.3;
           targetCameraZoom = 0.72;
@@ -2589,10 +2698,11 @@ interface MonsterEntity {
         }
         let dx = virtualMoveX;
         let dz = virtualMoveY;
-        if (keysHeld.has('KeyW') || keysHeld.has('ArrowUp')) dz -= 1;
-        if (keysHeld.has('KeyS') || keysHeld.has('ArrowDown')) dz += 1;
-        if (keysHeld.has('KeyA') || keysHeld.has('ArrowLeft')) dx -= 1;
-        if (keysHeld.has('KeyD') || keysHeld.has('ArrowRight')) dx += 1;
+        const kb = stateRef.current.controlPrefs?.pc.keyBindings || DEFAULT_CONTROL_PREFERENCES.pc.keyBindings;
+        if (keysHeld.has(kb.moveUp) || keysHeld.has('ArrowUp')) dz -= 1;
+        if (keysHeld.has(kb.moveDown) || keysHeld.has('ArrowDown')) dz += 1;
+        if (keysHeld.has(kb.moveLeft) || keysHeld.has('ArrowLeft')) dx -= 1;
+        if (keysHeld.has(kb.moveRight) || keysHeld.has('ArrowRight')) dx += 1;
         if (dx !== 0 || dz !== 0) {
           const dlen = Math.hypot(dx, dz) || 1;
           dx /= dlen;
@@ -2697,8 +2807,11 @@ interface MonsterEntity {
     };
 
     // Free-Orbit 3D Camera State + Pointer Drag Orbit + 2-Finger Pinch Zoom + Click/Tap-to-Attack + Wheel Zoom
-    let cameraZoom = 1.0;
-    let targetCameraZoom = 1.0;
+    const initialZoom = getCameraZoomForDistance(
+      stateRef.current.controlPrefs?.pc.defaultCameraDistance || 'normal'
+    );
+    let cameraZoom = initialZoom;
+    let targetCameraZoom = initialZoom;
     let cameraYaw = 0;
     let targetCameraYaw = 0;
     let cameraPitch = 0.44;
@@ -2706,6 +2819,7 @@ interface MonsterEntity {
     let virtualMoveX = 0;
     let virtualMoveY = 0;
     let virtualDash = false;
+    let pcDashToggled = false;
     let camLookAtInitialized = false;
 
     const activePointers = new Map<number, { x: number; y: number }>();
@@ -2775,8 +2889,24 @@ interface MonsterEntity {
         stateRef.current.gameState === 'playing' &&
         (pointerMovedDist > 5 || pointerDownBtn === 2)
       ) {
-        targetCameraYaw -= dx * 0.0072;
-        targetCameraPitch = THREE.MathUtils.clamp(targetCameraPitch + dy * 0.0052, 0.16, 1.12);
+        const prefs = stateRef.current.controlPrefs || DEFAULT_CONTROL_PREFERENCES;
+        const isTouchPointer = e.pointerType === 'touch';
+        const sens = isTouchPointer
+          ? prefs.mobile.touchCameraSensitivity
+          : prefs.pc.mouseSensitivity;
+        const invertSign = isTouchPointer
+          ? prefs.mobile.invertTouchY
+            ? -1
+            : 1
+          : prefs.pc.invertMouseY
+          ? -1
+          : 1;
+        targetCameraYaw -= dx * 0.0072 * sens;
+        targetCameraPitch = THREE.MathUtils.clamp(
+          targetCameraPitch + dy * 0.0052 * sens * invertSign,
+          0.16,
+          1.12
+        );
       }
     };
 
@@ -2804,7 +2934,11 @@ interface MonsterEntity {
       }
 
       activePointerId = null;
+      const allowLeftClickAttack =
+        e.pointerType !== 'mouse' ||
+        (stateRef.current.controlPrefs?.pc.leftClickAttack ?? true);
       if (
+        allowLeftClickAttack &&
         !pinchActive &&
         pointerMovedDist <= 6 &&
         pointerDownBtn === 0 &&
@@ -2832,12 +2966,23 @@ interface MonsterEntity {
     renderer.domElement.addEventListener('contextmenu', onCanvasContextMenu);
     renderer.domElement.addEventListener('wheel', onCanvasWheel, { passive: true });
 
-    // Unified Keyboard Input Handling (with blur release hygiene)
+    // Unified Keyboard Input Handling (with blur release hygiene + customizable PC keybinds)
     const keysHeld = new Set<string>();
     const onKeyDown = (e: KeyboardEvent) => {
       if (document.activeElement?.tagName === 'INPUT') return;
+      const prefs = stateRef.current.controlPrefs || DEFAULT_CONTROL_PREFERENCES;
+      const kb = prefs.pc.keyBindings;
+      const wasHeld = keysHeld.has(e.code);
       keysHeld.add(e.code);
-      if (e.code === 'Space' && isGrounded && stateRef.current.gameState === 'playing') {
+      if (
+        !wasHeld &&
+        prefs.pc.dashMode === 'toggle' &&
+        (e.code === kb.dash || (kb.dash === 'ShiftLeft' && e.code === 'ShiftRight')) &&
+        stateRef.current.gameState === 'playing'
+      ) {
+        pcDashToggled = !pcDashToggled;
+      }
+      if (e.code === kb.jump && isGrounded && stateRef.current.gameState === 'playing') {
         playerVelY = 10.5;
         isGrounded = false;
         playerModel.group.scale.set(0.86, 1.18, 0.86);
@@ -2846,7 +2991,8 @@ interface MonsterEntity {
     };
     const onKeyUp = (e: KeyboardEvent) => {
       keysHeld.delete(e.code);
-      if (e.code === 'Space' && playerVelY > 0) {
+      const kb = stateRef.current.controlPrefs?.pc.keyBindings || DEFAULT_CONTROL_PREFERENCES.pc.keyBindings;
+      if (e.code === kb.jump && playerVelY > 0) {
         playerVelY *= 0.45; // Variable jump height cut
       }
     };
@@ -3642,18 +3788,42 @@ interface MonsterEntity {
           });
         }
 
-        // Player WASD / Arrow / Virtual Joystick movement (Camera-Relative in Full 3D!) + Dodge Override
-        const isDashing = virtualDash || keysHeld.has('ShiftLeft') || keysHeld.has('ShiftRight');
+        // Player Customizable WASD / Arrow / Virtual Joystick movement (Camera-Relative in Full 3D!) + Dodge Override
+        const activePrefs = stateRef.current.controlPrefs || DEFAULT_CONTROL_PREFERENCES;
+        const activeKb = activePrefs.pc.keyBindings;
+        const dashKeyHeld =
+          keysHeld.has(activeKb.dash) ||
+          (activeKb.dash === 'ShiftLeft' && keysHeld.has('ShiftRight'));
+        const isDashing =
+          virtualDash ||
+          (activePrefs.pc.dashMode === 'toggle' ? pcDashToggled : dashKeyHeld);
         const mountDef = currentMountId ? MOUNTS.find((m) => m.id === currentMountId) : null;
         const mountSpeedMult = mountDef ? 1 + mountDef.speedBonusPercent / 100 : 1.0;
         const astralSpeedMult = 1 + (stateRef.current.constellationMoveSpeedPct || 0) / 100;
-        let moveSpeed = (isDashing ? 14.5 : 8.5) * mountSpeedMult * astralSpeedMult;
+        // Calamity Boss debuff timers stored on window-scoped ref map via closure state
+        const calamityDebuffState =
+          ((mountRef.current as any).__calamityDebuffs ||= { reverse: 0, slow: 0 }) as {
+            reverse: number;
+            slow: number;
+          };
+        calamityDebuffState.reverse = Math.max(0, calamityDebuffState.reverse - simDt);
+        calamityDebuffState.slow = Math.max(0, calamityDebuffState.slow - simDt);
+
+        let moveSpeed =
+          (isDashing ? 14.5 : 8.5) *
+          mountSpeedMult *
+          astralSpeedMult *
+          (calamityDebuffState.slow > 0 ? 0.55 : 1.0);
         let moveX = virtualMoveX;
         let moveZ = virtualMoveY;
-        if (keysHeld.has('KeyW') || keysHeld.has('ArrowUp')) moveZ -= 1;
-        if (keysHeld.has('KeyS') || keysHeld.has('ArrowDown')) moveZ += 1;
-        if (keysHeld.has('KeyA') || keysHeld.has('ArrowLeft')) moveX -= 1;
-        if (keysHeld.has('KeyD') || keysHeld.has('ArrowRight')) moveX += 1;
+        if (keysHeld.has(activeKb.moveUp) || keysHeld.has('ArrowUp')) moveZ -= 1;
+        if (keysHeld.has(activeKb.moveDown) || keysHeld.has('ArrowDown')) moveZ += 1;
+        if (keysHeld.has(activeKb.moveLeft) || keysHeld.has('ArrowLeft')) moveX -= 1;
+        if (keysHeld.has(activeKb.moveRight) || keysHeld.has('ArrowRight')) moveX += 1;
+        if (calamityDebuffState.reverse > 0) {
+          moveX = -moveX;
+          moveZ = -moveZ;
+        }
 
         if (dodgeActiveTimer > 0) {
           moveX = dodgeDirX;
@@ -4056,7 +4226,8 @@ interface MonsterEntity {
                 nearEnemy.infiniteFloor,
                 nearEnemy.secondLabyrinthFloor ?? nearEnemy.labyrinthFloor,
                 nearEnemy.isMiniBoss,
-                Boolean(nearEnemy.secondLabyrinthFloor)
+                Boolean(nearEnemy.secondLabyrinthFloor),
+                nearEnemy.calamityBossId
               );
               if (nearEnemy.isBoss) {
                 syncBossHud(undefined);
@@ -4163,10 +4334,15 @@ interface MonsterEntity {
                 : Math.max(peer.y, getOverworldTerrainHeight(px, pz));
             if (mesh.position.lengthSq() < 0.001 && (Math.abs(px) > 1 || Math.abs(pz) > 1)) {
               mesh.position.set(px, peerGroundY, pz);
+              mesh.rotation.y = peer.rotation;
             } else {
-              mesh.position.lerp(_vecA.set(px, peerGroundY, pz), 0.28);
+              const peerSmoothAlpha = 1 - Math.exp(-12 * simDt);
+              mesh.position.lerp(_vecA.set(px, peerGroundY, pz), peerSmoothAlpha);
+              let rotDiff = (peer.rotation - mesh.rotation.y) % (Math.PI * 2);
+              if (rotDiff > Math.PI) rotDiff -= Math.PI * 2;
+              if (rotDiff < -Math.PI) rotDiff += Math.PI * 2;
+              mesh.rotation.y += rotDiff * peerSmoothAlpha;
             }
-            mesh.rotation.y = peer.rotation;
           });
           peerMeshes.forEach((mesh, id) => {
             if (!activePeerIds.has(id)) {
@@ -4554,6 +4730,118 @@ interface MonsterEntity {
               } else {
                 m.summonCooldown = 2.8;
               }
+            }
+          }
+
+          // 25 Calamity Bosses Chaotic & Annoying Gimmicks Engine
+          if (
+            m.calamityBossId &&
+            m.calamityGimmicks &&
+            m.calamityGimmicks.length > 0 &&
+            !m.isStaggered &&
+            m.koTimer === 0 &&
+            dist < 46
+          ) {
+            m.reflectTimer = Math.max(0, (m.reflectTimer || 0) - simDt);
+            m.calamityGimmickCooldown = Math.max(0, (m.calamityGimmickCooldown || 0) - simDt);
+            if (m.calamityGimmickCooldown <= 0) {
+              const bossDef = getCalamityBossById(m.calamityBossId);
+              const gimmick = bossDef
+                ? pickBossGimmick(bossDef)
+                : m.calamityGimmicks[Math.floor(Math.random() * m.calamityGimmicks.length)];
+              const gMeta = BOSS_GIMMICK_META[gimmick];
+              m.calamityGimmickCooldown = m.calamityGimmickIntervalSec || 5.2;
+              const debuffStore =
+                ((mountRef.current as any).__calamityDebuffs ||= { reverse: 0, slow: 0 }) as {
+                  reverse: number;
+                  slow: number;
+                };
+              let spawnedCnt: number | undefined;
+
+              if (gimmick === 'random_minion_summon') {
+                let activeSummons = 0;
+                for (let mi = 0; mi < monsters.length; mi++) {
+                  if (monsters[mi].isReinforcement && monsters[mi].koTimer === 0) activeSummons++;
+                }
+                const toSpawn = Math.max(1, Math.min(3, 4 - activeSummons));
+                const pickedTypes = pickRandomSummonMonsters(toSpawn);
+                spawnedCnt = pickedTypes.length;
+                for (let si = 0; si < pickedTypes.length; si++) {
+                  const ang = (si * Math.PI * 2) / pickedTypes.length + Math.random();
+                  const rawX = m.group.position.x + Math.cos(ang) * 7.2;
+                  const rawZ = m.group.position.z + Math.sin(ang) * 7.2;
+                  const safePos = keepOutSafeZones(rawX, rawZ);
+                  spawnMonsterEntity(
+                    pickedTypes[si],
+                    monsters.length + si,
+                    false,
+                    undefined,
+                    undefined,
+                    true,
+                    { x: safePos.x, z: safePos.z },
+                    true
+                  );
+                  spawnParticles(_vecA.set(safePos.x, 0.8, safePos.z), 0xa855f7, 12);
+                }
+                soundFX.playBossSpawn();
+              } else if (gimmick === 'reverse_controls') {
+                debuffStore.reverse = gMeta.durationSec || 4.5;
+                spawnParticles(playerModel.group.position, 0xc084fc, 16);
+              } else if (gimmick === 'blind_smoke') {
+                spawnParticles(playerModel.group.position, 0x1e1b4b, 20);
+              } else if (gimmick === 'damage_reflect') {
+                m.reflectTimer = gMeta.durationSec || 3.5;
+                spawnParticles(m.group.position, 0xfef08a, 18);
+              } else if (gimmick === 'vampiric_heal') {
+                const healAmt = Math.max(200, Math.round(m.maxHp * 0.07));
+                m.hp = Math.min(m.maxHp, m.hp + healAmt);
+                spawnParticles(m.group.position, 0x34d399, 18);
+                syncBossHud(m);
+              } else if (gimmick === 'mp_drain') {
+                spawnParticles(playerModel.group.position, 0x38bdf8, 16);
+              } else if (gimmick === 'teleport_blink') {
+                const backAng = playerModel.group.rotation.y + Math.PI + (Math.random() - 0.5) * 0.8;
+                const bx = playerModel.group.position.x + Math.sin(backAng) * 11.5;
+                const bz = playerModel.group.position.z + Math.cos(backAng) * 11.5;
+                const safeB = keepOutSafeZones(bx, bz);
+                m.group.position.x = THREE.MathUtils.clamp(safeB.x, -220, 220);
+                m.group.position.z = THREE.MathUtils.clamp(safeB.z, -220, 220);
+                spawnParticles(m.group.position, 0x22d3ee, 20);
+              } else if (gimmick === 'gravity_vortex') {
+                _vecA.subVectors(playerModel.group.position, m.group.position).setY(0);
+                if (_vecA.lengthSq() < 0.01) _vecA.set(1, 0, 0);
+                _vecA.normalize();
+                const pushDir = dist < 12 ? 10.5 : -8.5;
+                playerModel.group.position.x = THREE.MathUtils.clamp(
+                  playerModel.group.position.x + _vecA.x * pushDir,
+                  -240,
+                  240
+                );
+                playerModel.group.position.z = THREE.MathUtils.clamp(
+                  playerModel.group.position.z + _vecA.z * pushDir,
+                  -240,
+                  240
+                );
+                cameraTrauma = Math.min(1, cameraTrauma + 0.55);
+                spawnParticles(playerModel.group.position, 0x818cf8, 20);
+              } else if (gimmick === 'fake_telegraph_bait') {
+                spawnParticles(m.group.position, 0xf97316, 18);
+                if (dist < 10.5 && dodgeActiveTimer <= 0) {
+                  const baitDmg = Math.max(25, Math.round((m.calamityAtkOverride || 80) * 0.75));
+                  stateRef.current.onPlayerDamage(baitDmg, `${m.name}のフェイント衝撃波`);
+                }
+              } else if (gimmick === 'curse_slow') {
+                debuffStore.slow = gMeta.durationSec || 4.5;
+                spawnParticles(playerModel.group.position, 0x84cc16, 16);
+              }
+
+              stateRef.current.onCalamityBossGimmick?.({
+                gimmick,
+                bossId: m.calamityBossId,
+                bossName: m.name,
+                durationSec: gMeta.durationSec,
+                count: spawnedCnt,
+              });
             }
           }
 

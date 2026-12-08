@@ -238,6 +238,30 @@ export interface PlayerState {
   weeklyBossRushRewardState?: WeeklyBossRushRewardState;
   constellationState?: ConstellationState;
   treasureHuntState?: TreasureHuntState;
+  vipPass?: {
+    active: boolean;
+    subscriptionId?: string | null;
+    activatedAt: string;
+    planName: string;
+    goldBonusPct: number;
+    expBonusPct: number;
+  } | null;
+  claimedOrderIds?: string[];
+  royalPass?: {
+    seasonId: string;
+    xp: number;
+    unlockedRoyal: boolean;
+    unlockedAt: string | null;
+    claimedFreeTiers: number[];
+    claimedRoyalTiers: number[];
+  } | null;
+  weeklyMissions?: {
+    weekKey: string;
+    progress: Record<string, number>;
+    claimedIds: string[];
+  } | null;
+  defeatedCalamityBossIds?: Record<string, number>;
+  refundedCashoutIds?: string[];
   buff: {
     name: string;
     atkBonus: number;

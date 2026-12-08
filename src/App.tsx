@@ -212,6 +212,58 @@ import {
   getRecommendedGraphicsQuality,
 } from './game/quality';
 import { TitleScreen } from './components/TitleScreen';
+import { ControlSettingsModal } from './components/ControlSettingsModal';
+import {
+  BillingNotice,
+  BillingServerConfig,
+  BillingShopModal,
+} from './components/BillingShopModal';
+import { RoyalPassModal } from './components/RoyalPassModal';
+import { WeeklyMissionsModal } from './components/WeeklyMissionsModal';
+import { CalamityBossModal } from './components/CalamityBossModal';
+import { HiddenAdminConsoleModal } from './components/HiddenAdminConsoleModal';
+import {
+  BILLING_CATALOG,
+  BillingOrderRecord,
+  applyBillingRewardsToPlayer,
+  applyVipRewardBonus,
+  getBillingProductById,
+} from './game/billing';
+import {
+  BOSS_GIMMICK_META,
+  BossGimmickType,
+  CalamityBossDefinition,
+  getCalamityBossById,
+} from './game/bossCatalog';
+import {
+  claimAllRoyalPassRewards,
+  claimRoyalPassTierReward,
+  getRoyalPassClaimableCount,
+  grantRoyalPassXp,
+} from './game/royalPass';
+import {
+  WeeklyMissionGoalType,
+  claimWeeklyMissionReward,
+  getClaimableWeeklyMissionCount,
+  incrementWeeklyMissionProgress,
+} from './game/weeklyMissions';
+import {
+  ControlPreferences,
+  formatKeyCodeLabel,
+  loadControlPreferences,
+  normalizeControlPreferences,
+  saveControlPreferences,
+} from './game/controlSettings';
+import {
+  CompactPeerBatchPacket,
+  PeerSyncSnapshot,
+  WS_OPTIMIZATION_CONSTANTS,
+  applyCompactPeerBatch,
+  buildClientSyncDelta,
+  quantizeCoord,
+  quantizeRotation,
+  quantizeSnapshot,
+} from './game/wsProtocol';
 import { GameModals, ActiveModalType, CloudSaveSlotSummary } from './components/GameModals';
 import { AstralConstellationModal } from './components/AstralConstellationModal';
 import { PresetSwitchToast } from './components/InventoryPanel';
@@ -333,19 +385,52 @@ export default function App() {
   const [menuCategory, setMenuCategory] = useState<
     'all' | 'adventure' | 'world' | 'life' | 'settings'
   >('all');
-  const [hudCollapsed, setHudCollapsed] = useState(false);
+  const [controlPrefs, setControlPrefs] = useState<ControlPreferences>(() =>
+    loadControlPreferences()
+  );
+  const [controlSettingsOpen, setControlSettingsOpen] = useState(false);
+  const [controlSettingsTab, setControlSettingsTab] = useState<'mobile' | 'pc'>(() =>
+    detectSmartphoneDevice() ? 'mobile' : 'pc'
+  );
+  const [billingModalOpen, setBillingModalOpen] = useState(false);
+  const [billingConfig, setBillingConfig] = useState<BillingServerConfig>({
+    configured: false,
+    authMode: 'none',
+    catalog: BILLING_CATALOG,
+    manageUrl: 'https://karopay.karon.jp/subscriptions',
+  });
+  const [billingOrders, setBillingOrders] = useState<BillingOrderRecord[]>([]);
+  const [activeBillingOrder, setActiveBillingOrder] = useState<BillingOrderRecord | null>(null);
+  const [billingBusyKey, setBillingBusyKey] = useState<string | null>(null);
+  const [billingNotice, setBillingNotice] = useState<BillingNotice | null>(null);
+  const [royalPassModalOpen, setRoyalPassModalOpen] = useState(false);
+  const [weeklyMissionsModalOpen, setWeeklyMissionsModalOpen] = useState(false);
+  const [calamityBossModalOpen, setCalamityBossModalOpen] = useState(false);
+  // Strictly hidden admin operations console (NEVER exposed in player UI)
+  const [hiddenAdminConsoleOpen, setHiddenAdminConsoleOpen] = useState(false);
+  const [opsStatus, setOpsStatus] = useState<{
+    announcement: string;
+    cashoutEnabled: boolean;
+  }>({ announcement: '', cashoutEnabled: true });
+  const [blindSmokeActive, setBlindSmokeActive] = useState(false);
+  const [activeGimmickAlert, setActiveGimmickAlert] = useState<{
+    text: string;
+    bossName: string;
+    gimmick: BossGimmickType;
+  } | null>(null);
+  const blindSmokeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const gimmickAlertTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [hudCollapsed, setHudCollapsed] = useState<boolean>(
+    () => loadControlPreferences().pc.defaultHudCollapsed
+  );
   const [mobileChatOpen, setMobileChatOpen] = useState(false);
   const [mobileMapOpen, setMobileMapOpen] = useState(false);
   const [isSmartphoneViewport, setIsSmartphoneViewport] = useState<boolean>(() =>
     detectSmartphoneDevice()
   );
-  const [mobileHudPreference, setMobileHudPreference] = useState<'auto' | 'mobile' | 'desktop'>(() => {
-    try {
-      const saved = localStorage.getItem('aetheria_mobile_hud_v1');
-      if (saved === 'mobile' || saved === 'desktop' || saved === 'auto') return saved;
-    } catch {}
-    return 'auto';
-  });
+  const [mobileHudPreference, setMobileHudPreference] = useState<'auto' | 'mobile' | 'desktop'>(
+    () => loadControlPreferences().defaultHudMode
+  );
   const isMobileHud =
     mobileHudPreference === 'mobile' ||
     (mobileHudPreference === 'auto' && isSmartphoneViewport);
@@ -354,18 +439,27 @@ export default function App() {
   );
   const [touchControlsEnabled, setTouchControlsEnabled] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
+    const savedPrefs = loadControlPreferences();
+    if (!savedPrefs.mobile.autoEnableTouchPad) return false;
     return (
+      savedPrefs.defaultHudMode === 'mobile' ||
       detectSmartphoneDevice() ||
       window.matchMedia?.('(pointer: coarse)')?.matches ||
       (navigator.maxTouchPoints || 0) > 0 ||
       window.innerWidth < 1024
     );
   });
-  const [mobileDashActive, setMobileDashActive] = useState(false);
+  const [mobileDashActive, setMobileDashActive] = useState<boolean>(
+    () => loadControlPreferences().mobile.defaultDashOn
+  );
   const [showPartyAllies, setShowPartyAllies] = useState(true);
   const [muted, setMuted] = useState(false);
   const [difficulty, setDifficulty] = useState<DifficultyId>('normal');
   const [preferredGraphicsQuality, setPreferredGraphicsQuality] = useState<GraphicsQuality>(() => {
+    const savedPrefs = loadControlPreferences();
+    if (savedPrefs.defaultGraphicsQuality !== 'auto') {
+      return savedPrefs.defaultGraphicsQuality;
+    }
     try {
       const saved = localStorage.getItem('aetheria_graphics_quality_v1');
       if (saved === 'lite' || saved === 'balanced' || saved === 'high') {
@@ -383,20 +477,68 @@ export default function App() {
     return true;
   });
   const [visualStyle] = useState<VisualStyle>('3d');
-  const [cameraResponseSpeed, setCameraResponseSpeed] = useState<CameraResponseSpeed>(() => {
-    try {
-      const saved = localStorage.getItem('aetheria_camera_response_v1');
-      if (saved === 'smooth' || saved === 'balanced' || saved === 'snappy') return saved;
-    } catch {}
-    return 'balanced';
-  });
-  const [autoCameraFollow, setAutoCameraFollow] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('aetheria_auto_camera_follow_v1') !== 'false';
-    } catch {
-      return true;
+  const [cameraResponseSpeed, setCameraResponseSpeed] = useState<CameraResponseSpeed>(
+    () => loadControlPreferences().pc.cameraResponseSpeed
+  );
+  const [autoCameraFollow, setAutoCameraFollow] = useState<boolean>(
+    () => loadControlPreferences().pc.autoCameraFollow
+  );
+
+  const handleUpdateControlPrefs = useCallback(
+    (nextRaw: ControlPreferences) => {
+      const next = normalizeControlPreferences(nextRaw);
+      setControlPrefs((prev) => {
+        if (prev.defaultHudMode !== next.defaultHudMode) {
+          setMobileHudPreference(next.defaultHudMode);
+          if (next.defaultHudMode === 'mobile') {
+            setTouchControlsEnabled(true);
+          }
+        }
+        if (prev.defaultGraphicsQuality !== next.defaultGraphicsQuality) {
+          const targetQ =
+            next.defaultGraphicsQuality === 'auto'
+              ? getRecommendedGraphicsQuality(detectSmartphoneDevice())
+              : next.defaultGraphicsQuality;
+          setPreferredGraphicsQuality(targetQ);
+          setGraphicsQuality(targetQ);
+        }
+        if (prev.pc.cameraResponseSpeed !== next.pc.cameraResponseSpeed) {
+          setCameraResponseSpeed(next.pc.cameraResponseSpeed);
+        }
+        if (prev.pc.autoCameraFollow !== next.pc.autoCameraFollow) {
+          setAutoCameraFollow(next.pc.autoCameraFollow);
+        }
+        if (prev.pc.defaultCameraDistance !== next.pc.defaultCameraDistance) {
+          worldApiRef.current?.setCameraPreset?.('reset');
+        }
+        if (prev.pc.defaultHudCollapsed !== next.pc.defaultHudCollapsed) {
+          setHudCollapsed(next.pc.defaultHudCollapsed);
+        }
+        if (prev.mobile.defaultDashOn !== next.mobile.defaultDashOn) {
+          setMobileDashActive(next.mobile.defaultDashOn);
+          worldApiRef.current?.setDashInput?.(next.mobile.defaultDashOn);
+        }
+        return next;
+      });
+      saveControlPreferences(next);
+    },
+    []
+  );
+
+  const handleOpenControlSettings = useCallback(
+    (preferredTab?: 'mobile' | 'pc') => {
+      setControlSettingsTab(preferredTab ?? (isMobileHud || isSmartphoneViewport ? 'mobile' : 'pc'));
+      setMenuOpen(false);
+      setControlSettingsOpen(true);
+    },
+    [isMobileHud, isSmartphoneViewport]
+  );
+
+  useEffect(() => {
+    if (gameState === 'playing' && mobileDashActive) {
+      worldApiRef.current?.setDashInput?.(true);
     }
-  });
+  }, [gameState, mobileDashActive]);
   const [labyrinthSeed, setLabyrinthSeed] = useState<number>(() =>
     Math.floor(1000 + Math.random() * 900000)
   );
@@ -650,6 +792,9 @@ export default function App() {
   const pinExpiryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const aiEventCooldownRef = useRef<number>(0);
   const wsRef = useRef<WebSocket | null>(null);
+  const lastSentSyncSnapshotRef = useRef<PeerSyncSnapshot | null>(null);
+  const remotePeersCountRef = useRef<number>(0);
+  const lastPingSentAtRef = useRef<number>(0);
   const playerRef = useRef(player);
   const materialsRef = useRef(materials);
   const partyRef = useRef(party);
@@ -979,6 +1124,297 @@ export default function App() {
     []
   );
 
+  // --- KaroPay Server-Verified In-Game Billing Flow ---
+  const BILLING_ORDER_IDS_STORAGE_KEY = 'aetheria_karopay_order_ids_v1';
+
+  const loadStoredBillingOrderIds = useCallback((): string[] => {
+    try {
+      const raw = localStorage.getItem(BILLING_ORDER_IDS_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      return parsed
+        .filter((id): id is string => typeof id === 'string' && /^aeth_[a-zA-Z0-9_-]{8,32}$/.test(id))
+        .slice(0, 25);
+    } catch {
+      return [];
+    }
+  }, []);
+
+  const rememberBillingOrderId = useCallback(
+    (orderId: string) => {
+      try {
+        const existing = loadStoredBillingOrderIds();
+        const next = [orderId, ...existing.filter((id) => id !== orderId)].slice(0, 25);
+        localStorage.setItem(BILLING_ORDER_IDS_STORAGE_KEY, JSON.stringify(next));
+      } catch {}
+    },
+    [loadStoredBillingOrderIds]
+  );
+
+  const fetchBillingConfig = useCallback(async () => {
+    try {
+      const res = await fetch('/api/billing/config', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      setBillingConfig({
+        configured: Boolean(data?.configured),
+        authMode:
+          data?.authMode === 'api_key' || data?.authMode === 'receive_code'
+            ? data.authMode
+            : 'none',
+        catalog: Array.isArray(data?.catalog) && data.catalog.length > 0 ? data.catalog : BILLING_CATALOG,
+        manageUrl:
+          typeof data?.manageUrl === 'string' && data.manageUrl.startsWith('https://karopay.karon.jp')
+            ? data.manageUrl
+            : 'https://karopay.karon.jp/subscriptions',
+      });
+    } catch {}
+  }, []);
+
+  const fetchBillingOrders = useCallback(
+    async (extraOrderId?: string) => {
+      try {
+        const stored = loadStoredBillingOrderIds();
+        const ids = extraOrderId
+          ? [extraOrderId, ...stored.filter((id) => id !== extraOrderId)].slice(0, 25)
+          : stored;
+        if (ids.length === 0) {
+          setBillingOrders([]);
+          return;
+        }
+        const res = await fetch(
+          `/api/billing/orders?orderIds=${encodeURIComponent(ids.join(','))}`,
+          { cache: 'no-store' }
+        );
+        if (!res.ok) return;
+        const data = await res.json();
+        const list: BillingOrderRecord[] = Array.isArray(data?.orders) ? data.orders : [];
+        setBillingOrders(list);
+        setActiveBillingOrder((prev) => {
+          if (prev) {
+            const refreshed = list.find((o) => o.orderId === prev.orderId);
+            if (refreshed && (refreshed.status === 'open' || refreshed.status === 'paying')) {
+              return refreshed;
+            }
+          }
+          const latestOpen = list.find((o) => o.status === 'open' || o.status === 'paying');
+          return latestOpen || null;
+        });
+      } catch {}
+    },
+    [loadStoredBillingOrderIds]
+  );
+
+  const handleOpenBillingShop = useCallback(() => {
+    setMenuOpen(false);
+    setActiveModal(null);
+    setBillingModalOpen(true);
+    fetchBillingConfig();
+    fetchBillingOrders();
+  }, [fetchBillingConfig, fetchBillingOrders]);
+
+  const handleCreateBillingOrder = useCallback(
+    async (productId: string) => {
+      setBillingBusyKey(`create:${productId}`);
+      setBillingNotice(null);
+      try {
+        const res = await fetch('/api/billing/orders', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            productId,
+            playerName: playerRef.current.name || '冒険者',
+          }),
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data?.ok || !data?.order) {
+          setBillingNotice({
+            type: 'error',
+            text: data?.error || '決済セッションの作成に失敗しました。',
+          });
+          return;
+        }
+        const order = data.order as BillingOrderRecord;
+        rememberBillingOrderId(order.orderId);
+        setActiveBillingOrder(order);
+        setBillingOrders((prev) => [order, ...prev.filter((o) => o.orderId !== order.orderId)]);
+        setBillingNotice({
+          type: 'info',
+          text: `「${order.productName}」のKaroPay決済セッションを作成しました。「💳 KaroPay決済ページを開く」から支払いを完了し、戻って確認ボタンを押してください。`,
+        });
+      } catch {
+        setBillingNotice({
+          type: 'error',
+          text: 'サーバーへの接続に失敗しました。通信状況を確認してください。',
+        });
+      } finally {
+        setBillingBusyKey(null);
+      }
+    },
+    [rememberBillingOrderId]
+  );
+
+  const handleVerifyBillingOrder = useCallback(
+    async (orderId: string) => {
+      setBillingBusyKey(`verify:${orderId}`);
+      setBillingNotice(null);
+      try {
+        const res = await fetch(`/api/billing/orders/${encodeURIComponent(orderId)}/verify`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data?.ok || !data?.order) {
+          setBillingNotice({
+            type: 'error',
+            text: data?.error || 'KaroPayの決済確認に失敗しました。',
+          });
+          return;
+        }
+        const order = data.order as BillingOrderRecord;
+        rememberBillingOrderId(order.orderId);
+        setBillingOrders((prev) => [order, ...prev.filter((o) => o.orderId !== order.orderId)]);
+        if (order.status === 'open' || order.status === 'paying') {
+          setActiveBillingOrder(order);
+        } else {
+          setActiveBillingOrder((prev) => (prev?.orderId === order.orderId ? null : prev));
+        }
+
+        if (data.verified) {
+          const product = data.product || getBillingProductById(order.productId);
+          if (product) {
+            const grant = applyBillingRewardsToPlayer(
+              playerRef.current,
+              product,
+              order.orderId,
+              order.subscriptionId
+            );
+            if (grant.applied) {
+              playerRef.current = grant.updatedPlayer;
+              setPlayer(grant.updatedPlayer);
+              soundFX.playVictory();
+              setActiveComboBanner(`💎 KaroPay特典受取！ ${grant.summaryText}`);
+              setTimeout(() => setActiveComboBanner(null), 4200);
+              addChat('system', 'KaroPay課金', grant.summaryText);
+              setBillingNotice({
+                type: 'success',
+                text: `✅ 決済を確認しました！ ${grant.summaryText}`,
+              });
+            } else {
+              setBillingNotice({
+                type: 'info',
+                text: grant.summaryText,
+              });
+            }
+          }
+        } else if (order.status === 'open' || order.status === 'paying') {
+          setBillingNotice({
+            type: 'warning',
+            text: 'まだKaroPay側で支払いが完了していません。決済ページでお支払い後、もう一度「支払い完了を確認して受け取る」を押してください。',
+          });
+        } else if (order.status === 'expired') {
+          setBillingNotice({
+            type: 'error',
+            text: 'この決済セッションは有効期限切れです。商品一覧から新しく注文を作成してください。',
+          });
+        } else if (order.status === 'canceled') {
+          setBillingNotice({
+            type: 'warning',
+            text: 'この注文はキャンセルされています。',
+          });
+        } else {
+          setBillingNotice({
+            type: 'error',
+            text: `決済の照合に失敗しました（${String(data.reason || 'VERIFY_FAILED')}）。`,
+          });
+        }
+      } catch {
+        setBillingNotice({
+          type: 'error',
+          text: '決済照会中に通信エラーが発生しました。少し待ってから再試行してください。',
+        });
+      } finally {
+        setBillingBusyKey(null);
+      }
+    },
+    [addChat, rememberBillingOrderId]
+  );
+
+  const handleCancelBillingOrder = useCallback(async (orderId: string) => {
+    setBillingBusyKey(`cancel:${orderId}`);
+    setBillingNotice(null);
+    try {
+      const res = await fetch(`/api/billing/orders/${encodeURIComponent(orderId)}/cancel`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok || !data?.order) {
+        setBillingNotice({
+          type: 'error',
+          text: data?.error || '注文の取り消しに失敗しました。',
+        });
+        return;
+      }
+      const order = data.order as BillingOrderRecord;
+      setBillingOrders((prev) => [order, ...prev.filter((o) => o.orderId !== order.orderId)]);
+      setActiveBillingOrder((prev) => (prev?.orderId === order.orderId ? null : prev));
+      setBillingNotice({
+        type: 'info',
+        text: `注文（${order.productName}）を取り消しました。`,
+      });
+    } catch {
+      setBillingNotice({
+        type: 'error',
+        text: '注文取り消し中に通信エラーが発生しました。',
+      });
+    } finally {
+      setBillingBusyKey(null);
+    }
+  }, []);
+
+  // Load KaroPay config on boot & auto-verify if returned from KaroPay Checkout URL
+  useEffect(() => {
+    fetchBillingConfig();
+    fetchBillingOrders();
+    if (typeof window === 'undefined') return;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const returnedOrderId = (
+        params.get('karopay_order') ||
+        params.get('client_reference_id') ||
+        ''
+      ).trim();
+      const returnedResult = (params.get('karopay_result') || '').trim();
+      if (returnedOrderId && /^aeth_[a-zA-Z0-9_-]{8,32}$/.test(returnedOrderId)) {
+        rememberBillingOrderId(returnedOrderId);
+        // Clean return query params without reloading the app
+        params.delete('karopay_order');
+        params.delete('karopay_result');
+        params.delete('checkout_session_id');
+        params.delete('status');
+        params.delete('client_reference_id');
+        params.delete('subscription_id');
+        const nextQuery = params.toString();
+        const nextUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash}`;
+        window.history.replaceState({}, '', nextUrl);
+
+        setBillingModalOpen(true);
+        if (returnedResult === 'cancel') {
+          setBillingNotice({
+            type: 'warning',
+            text: 'KaroPayの決済がキャンセルされました。必要に応じて再度お試しください。',
+          });
+          fetchBillingOrders(returnedOrderId);
+        } else {
+          // NEVER trust ?status=paid directly; always verify with our backend -> KaroPay GET API
+          void handleVerifyBillingOrder(returnedOrderId);
+        }
+      }
+    } catch {}
+  }, [fetchBillingConfig, fetchBillingOrders, handleVerifyBillingOrder, rememberBillingOrderId]);
+
   // Tick timer every 250ms while Just-Dodge counter buff is active
   useEffect(() => {
     if (justDodgeUntilMs <= Date.now()) return;
@@ -1148,6 +1584,236 @@ export default function App() {
     [addChat]
   );
 
+  // Live Ops Status (public announcement + cashout availability)
+  const fetchOpsStatus = useCallback(async () => {
+    try {
+      const res = await fetch('/api/ops/status', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      setOpsStatus({
+        announcement: typeof data?.announcement === 'string' ? data.announcement : '',
+        cashoutEnabled: data?.cashoutEnabled !== false,
+      });
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    fetchOpsStatus();
+    const checkHiddenAdminEntry = () => {
+      if (typeof window === 'undefined') return;
+      const params = new URLSearchParams(window.location.search);
+      if (window.location.hash === '#ops-console' || params.get('ops_console') === '1') {
+        setHiddenAdminConsoleOpen(true);
+        if (params.get('ops_console') === '1') {
+          params.delete('ops_console');
+          const nextSearch = params.toString();
+          const cleanUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+          window.history.replaceState(null, '', cleanUrl);
+        }
+      }
+    };
+    checkHiddenAdminEntry();
+    window.addEventListener('hashchange', checkHiddenAdminEntry);
+    return () => {
+      window.removeEventListener('hashchange', checkHiddenAdminEntry);
+      if (blindSmokeTimerRef.current) clearTimeout(blindSmokeTimerRef.current);
+      if (gimmickAlertTimerRef.current) clearTimeout(gimmickAlertTimerRef.current);
+    };
+  }, [fetchOpsStatus]);
+
+  // Weekly Missions progress tracker
+  const advanceWeeklyMission = useCallback(
+    (goalType: WeeklyMissionGoalType, amount: number = 1) => {
+      const nowDate = new Date();
+      let completedTitles: string[] = [];
+      setPlayer((prev) => {
+        const res = incrementWeeklyMissionProgress(prev, goalType, amount, nowDate);
+        completedTitles = res.newlyCompletedTitles;
+        return res.updatedPlayer;
+      });
+      if (completedTitles.length > 0) {
+        completedTitles.forEach((title) => {
+          addChat(
+            'system',
+            'Weekly',
+            `📆 ウィークリーミッション【${title}】を達成！「📆 ウィークリー」から報酬とロイヤルパスXPを受け取れます！`
+          );
+        });
+      }
+    },
+    [addChat]
+  );
+
+  const handleClaimWeeklyMission = useCallback(
+    (missionId: string) => {
+      const res = claimWeeklyMissionReward(playerRef.current, missionId, new Date());
+      if (!res.ok) {
+        addChat('system', 'Weekly', res.message);
+        return;
+      }
+      playerRef.current = res.updatedPlayer;
+      setPlayer(res.updatedPlayer);
+      soundFX.playVictory();
+      setActiveComboBanner(`📆 ${res.message}`);
+      setTimeout(() => setActiveComboBanner(null), 3600);
+      addChat('system', 'Weekly', res.message);
+    },
+    [addChat]
+  );
+
+  const handleClaimRoyalPassReward = useCallback(
+    (tier: number, track: 'free' | 'royal') => {
+      const res = claimRoyalPassTierReward(playerRef.current, tier, track);
+      if (!res.ok) {
+        addChat('system', 'RoyalPass', res.message);
+        return;
+      }
+      playerRef.current = res.updatedPlayer;
+      setPlayer(res.updatedPlayer);
+      soundFX.playVictory();
+      setActiveComboBanner(`🎖️ ${res.message}`);
+      setTimeout(() => setActiveComboBanner(null), 3400);
+      addChat('system', 'RoyalPass', res.message);
+    },
+    [addChat]
+  );
+
+  const handleClaimAllRoyalPassRewards = useCallback(() => {
+    const res = claimAllRoyalPassRewards(playerRef.current);
+    if (res.claimedCount <= 0) {
+      addChat('system', 'RoyalPass', '現在受け取れるロイヤルパス報酬はありません。');
+      return;
+    }
+    playerRef.current = res.updatedPlayer;
+    setPlayer(res.updatedPlayer);
+    soundFX.playVictory();
+    setActiveComboBanner(`🎖️ ロイヤルパス報酬を ${res.claimedCount}件 一括受取しました！`);
+    setTimeout(() => setActiveComboBanner(null), 3600);
+    addChat('system', 'RoyalPass', `🎖️ ロイヤルパス報酬 ${res.claimedCount}件 を一括受取しました！`);
+  }, [addChat]);
+
+  const handleOpenRoyalPassPurchase = useCallback(() => {
+    setRoyalPassModalOpen(false);
+    handleOpenBillingShop();
+  }, [handleOpenBillingShop]);
+
+  const handleSummonCalamityBoss = useCallback(
+    (boss: CalamityBossDefinition) => {
+      setCalamityBossModalOpen(false);
+      setMenuOpen(false);
+      setActiveModal(null);
+      if (gameState !== 'playing') {
+        setGameState('playing');
+      }
+      const spawned = worldApiRef.current?.spawnCalamityBoss?.(boss.id);
+      if (spawned) {
+        soundFX.playVictory();
+        setActiveComboBanner(`💀 災厄ボスNo.${boss.index}【${boss.name}】降臨！「${boss.tauntLine}」`);
+        setTimeout(() => setActiveComboBanner(null), 4200);
+        addChat(
+          'combat',
+          boss.name,
+          `💀 災厄ボス（Tier ${boss.tier}）『${boss.name}』を召喚！ギミック：${boss.gimmicks
+            .map((g) => BOSS_GIMMICK_META[g].label)
+            .join(' / ')}`
+        );
+      } else {
+        addChat('system', 'CalamityBoss', '災厄ボスの召喚に失敗しました。フィールド上で再度お試しください。');
+      }
+    },
+    [addChat, gameState]
+  );
+
+  const handleCalamityBossGimmick = useCallback(
+    (event: {
+      gimmick: BossGimmickType;
+      bossId: string;
+      bossName: string;
+      durationSec: number;
+      count?: number;
+    }) => {
+      const meta = BOSS_GIMMICK_META[event.gimmick];
+      if (!meta) return;
+
+      if (event.gimmick === 'mp_drain') {
+        setPlayer((p) => {
+          const drain = Math.max(12, Math.round(p.maxMp * 0.3));
+          return { ...p, mp: Math.max(0, p.mp - drain) };
+        });
+      }
+
+      if (event.gimmick === 'blind_smoke') {
+        setBlindSmokeActive(true);
+        if (blindSmokeTimerRef.current) clearTimeout(blindSmokeTimerRef.current);
+        blindSmokeTimerRef.current = setTimeout(
+          () => setBlindSmokeActive(false),
+          Math.max(3000, Math.round(event.durationSec * 1000))
+        );
+      }
+
+      const detailText =
+        event.gimmick === 'random_minion_summon' && event.count
+          ? `${meta.alertText}（${event.count}体召喚！）`
+          : meta.alertText;
+
+      setActiveGimmickAlert({
+        text: detailText,
+        bossName: event.bossName,
+        gimmick: event.gimmick,
+      });
+      if (gimmickAlertTimerRef.current) clearTimeout(gimmickAlertTimerRef.current);
+      gimmickAlertTimerRef.current = setTimeout(
+        () => setActiveGimmickAlert(null),
+        Math.max(2600, Math.round(event.durationSec * 1000))
+      );
+
+      addChat('combat', event.bossName, `${meta.icon} 【ギミック発動】${detailText}`);
+    },
+    [addChat]
+  );
+
+  const handleDeductCoinsForKaroPay = useCallback(
+    (coinAmount: number, cashoutId: string, karopayDollars: number) => {
+      setPlayer((p) => ({
+        ...p,
+        casinoCoins: Math.max(0, (p.casinoCoins || 0) - coinAmount),
+      }));
+      soundFX.playCatch();
+      addChat(
+        'system',
+        'KaroPay換金',
+        `💳 カジノコイン ${coinAmount.toLocaleString()}枚 を KaroPay残高 $${karopayDollars} へ換金申請しました（受付ID: ${cashoutId}）。運営確認後にKaroPayへ送金されます。`
+      );
+    },
+    [addChat]
+  );
+
+  const handleClaimCashoutRefund = useCallback(
+    (cashoutId: string, coinAmount: number) => {
+      const refunded = playerRef.current.refundedCashoutIds || [];
+      if (refunded.includes(cashoutId)) {
+        addChat('system', 'KaroPay換金', 'この換金申請のコイン返還はすでに完了しています。');
+        return;
+      }
+      setPlayer((p) => {
+        const curRefunded = p.refundedCashoutIds || [];
+        if (curRefunded.includes(cashoutId)) return p;
+        return {
+          ...p,
+          casinoCoins: (p.casinoCoins || 0) + coinAmount,
+          refundedCashoutIds: [...curRefunded, cashoutId],
+        };
+      });
+      soundFX.playGather();
+      addChat(
+        'system',
+        'KaroPay換金',
+        `🔄 却下された申請(${cashoutId})のカジノコイン ${coinAmount.toLocaleString()}枚 を返還しました。`
+      );
+    },
+    [addChat]
+  );
+
   const handleTriggerDodge = useCallback(() => {
     if (gameState !== 'playing') return;
     const ok = worldApiRef.current?.triggerDodge?.();
@@ -1301,7 +1967,11 @@ export default function App() {
     } catch {}
   }, []);
 
-  // Connect to Real-Time WebSocket Server (/ws) with Room Isolation & Exponential-Backoff Reconnect
+  useEffect(() => {
+    remotePeersCountRef.current = remotePeers.length;
+  }, [remotePeers.length]);
+
+  // Connect to Real-Time WebSocket Server (/ws) with Room Isolation, Compact Delta Sync & Exponential-Backoff Reconnect
   useEffect(() => {
     let disposed = false;
     let socket: WebSocket | null = null;
@@ -1325,22 +1995,32 @@ export default function App() {
           const curP = playerRef.current;
           const curPos = posRef.current;
           const zoneInfo = getLocalZoneSnapshot();
+          const initialSnap = quantizeSnapshot({
+            name: curP.name,
+            level: curP.level,
+            title: curP.activeTitle,
+            job: curP.job,
+            x: curPos.x,
+            y: curPos.y,
+            z: curPos.z,
+            rotation: curPos.rotation,
+            zone: zoneInfo.zone,
+            labyrinthFloor: zoneInfo.labyrinthFloor,
+            infiniteFloor: zoneInfo.infiniteFloor,
+            hp: curP.hp,
+            maxHp: curP.maxHp,
+          });
+          lastSentSyncSnapshotRef.current = initialSnap;
+          lastPingSentAtRef.current = Date.now();
           try {
             socket?.send(
               JSON.stringify({
                 type: 'join',
                 roomId: multiplayerRoomId,
-                name: curP.name,
-                level: curP.level,
-                title: curP.activeTitle,
-                job: curP.job,
-                ...curPos,
-                ...zoneInfo,
-                hp: curP.hp,
-                maxHp: curP.maxHp,
+                ...initialSnap,
               })
             );
-            socket?.send(JSON.stringify({ type: 'ping', sentAt: Date.now() }));
+            socket?.send(JSON.stringify({ t: 'p', ts: lastPingSentAtRef.current }));
           } catch {}
           handleFetchServerRooms();
         };
@@ -1348,6 +2028,12 @@ export default function App() {
         socket.onmessage = (ev) => {
           try {
             const msg = JSON.parse(ev.data);
+            if (msg.t === 'b') {
+              setRemotePeers((prev) =>
+                applyCompactPeerBatch(prev, msg as CompactPeerBatchPacket, selfPeerIdRef.current)
+              );
+              return;
+            }
             if (msg.type === 'init') {
               if (typeof msg.selfId === 'string') {
                 setSelfPeerId(msg.selfId);
@@ -1355,7 +2041,9 @@ export default function App() {
               }
               if (Array.isArray(msg.peers)) {
                 const sid = msg.selfId || selfPeerIdRef.current;
-                setRemotePeers(msg.peers.filter((p: RemotePeerState) => p.id !== sid));
+                const filtered = msg.peers.filter((p: RemotePeerState) => p.id !== sid);
+                remotePeersCountRef.current = filtered.length;
+                setRemotePeers(filtered);
               }
               if (msg.bossState && typeof msg.bossState.bossName === 'string') {
                 worldApiRef.current?.syncRemoteBossHp?.(
@@ -1365,13 +2053,24 @@ export default function App() {
                 );
               }
             } else if (msg.type === 'peers' && Array.isArray(msg.peers)) {
+              remotePeersCountRef.current = msg.peers.length;
               setRemotePeers(msg.peers);
             } else if ((msg.type === 'peer:joined' || msg.type === 'peer:update') && msg.peer) {
-              setRemotePeers((prev) =>
-                upsertMultiplayerPeer(prev, msg.peer as RemotePeerState, selfPeerIdRef.current)
-              );
+              setRemotePeers((prev) => {
+                const next = upsertMultiplayerPeer(
+                  prev,
+                  msg.peer as RemotePeerState,
+                  selfPeerIdRef.current
+                );
+                remotePeersCountRef.current = next.length;
+                return next;
+              });
             } else if (msg.type === 'peer:left' && typeof msg.peerId === 'string') {
-              setRemotePeers((prev) => removeMultiplayerPeer(prev, msg.peerId));
+              setRemotePeers((prev) => {
+                const next = removeMultiplayerPeer(prev, msg.peerId);
+                remotePeersCountRef.current = next.length;
+                return next;
+              });
             } else if (msg.type === 'peer:action') {
               worldApiRef.current?.triggerRemoteAction?.(
                 Number(msg.x) || 0,
@@ -1466,6 +2165,7 @@ export default function App() {
         };
         socket.onclose = () => {
           if (wsRef.current === socket) wsRef.current = null;
+          lastSentSyncSnapshotRef.current = null;
           if (disposed) return;
           setMultiplayerStatus('reconnecting');
           const wait = retryDelayMs;
@@ -1484,12 +2184,19 @@ export default function App() {
 
     connect();
 
+    // Adaptive compact keepalive ping (12s active / 25s background tab)
     pingInterval = setInterval(() => {
-      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-        try {
-          wsRef.current.send(JSON.stringify({ type: 'ping', sentAt: Date.now() }));
-        } catch {}
-      }
+      if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
+      const now = Date.now();
+      const targetInterval =
+        typeof document !== 'undefined' && document.hidden
+          ? WS_OPTIMIZATION_CONSTANTS.CLIENT_HIDDEN_PING_INTERVAL_MS
+          : WS_OPTIMIZATION_CONSTANTS.CLIENT_PING_INTERVAL_MS;
+      if (now - lastPingSentAtRef.current < targetInterval) return;
+      lastPingSentAtRef.current = now;
+      try {
+        wsRef.current.send(JSON.stringify({ t: 'p', ts: now }));
+      } catch {}
     }, 4000);
 
     return () => {
@@ -1656,17 +2363,20 @@ export default function App() {
       );
       soundFX.playSkill(Number(skill.key) || 1);
 
-      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      if (
+        wsRef.current &&
+        wsRef.current.readyState === WebSocket.OPEN &&
+        remotePeersCountRef.current > 0
+      ) {
         try {
           wsRef.current.send(
             JSON.stringify({
               type: 'action',
-              x: posRef.current.x,
-              y: posRef.current.y,
-              z: posRef.current.z,
+              x: quantizeCoord(posRef.current.x),
+              y: quantizeCoord(posRef.current.y),
+              z: quantizeCoord(posRef.current.z),
               colorHex: skill.colorHex,
-              radius: effStats.radius,
-              skillName: skill.name,
+              radius: Math.round(effStats.radius * 10) / 10,
             })
           );
           if (res && res.totalDamageDealt > 0 && bossHudRef.current.active) {
@@ -1674,10 +2384,10 @@ export default function App() {
               JSON.stringify({
                 type: 'coop_boss_hit',
                 bossName: bossHudRef.current.name,
-                damage: res.totalDamageDealt,
-                bossHp: Math.max(0, bossHudRef.current.hp - res.totalDamageDealt),
-                maxHp: bossHudRef.current.maxHp,
-                isRaidBoss: bossHudRef.current.isRaidBoss,
+                damage: Math.round(res.totalDamageDealt),
+                bossHp: Math.max(0, Math.round(bossHudRef.current.hp - res.totalDamageDealt)),
+                maxHp: Math.round(bossHudRef.current.maxHp),
+                isRaidBoss: Boolean(bossHudRef.current.isRaidBoss),
               })
             );
           }
@@ -1806,8 +2516,10 @@ export default function App() {
       infiniteFloor?: number,
       labyrinthFloor?: number,
       isMiniBoss?: boolean,
-      isSecondLabyrinth?: boolean
+      isSecondLabyrinth?: boolean,
+      calamityBossId?: string
     ) => {
+      const calamityBossDef = calamityBossId ? getCalamityBossById(calamityBossId) : undefined;
       const resolvedArchetype = (resolveMonsterArchetypeFromName(mName) ||
         archetype ||
         'goblin') as MonsterArchetype;
@@ -1835,7 +2547,9 @@ export default function App() {
         isLabyrinthMonster && isMiniBoss ? getLabyrinthMiniBossConfig(labyrinthFloor!) : null;
       const isDungeonElite =
         mName.includes('深淵') || mName.includes('氷晶') || isLabyrinthMonster;
-      const baseGold = isNamahageBoss
+      const baseGold = calamityBossDef
+        ? calamityBossDef.goldReward
+        : isNamahageBoss
         ? NAMAHAGE_BOSS_CONFIG.goldReward
         : isSantaBoss
         ? CHRISTMAS_BOSS_CONFIG.goldReward
@@ -1855,7 +2569,10 @@ export default function App() {
       const coopLink = coopLinkBonusRef.current;
       const astralKillBonuses = computeConstellationBonuses(playerRef.current);
       const weeklyKillMods = getWeeklyDayModifiers();
-      const gainGold = isSantaBoss
+      const vipGoldBonusPct = playerRef.current.vipPass?.active
+        ? playerRef.current.vipPass.goldBonusPct
+        : 0;
+      const rawGainGold = isSantaBoss
         ? CHRISTMAS_BOSS_CONFIG.goldReward
         : Math.round(
             baseGold *
@@ -1865,7 +2582,10 @@ export default function App() {
               weeklyKillMods.goldMultiplier *
               (1 + astralKillBonuses.goldGainPct / 100)
           );
-      const gainStones = isNamahageBoss
+      const gainGold = applyVipRewardBonus(rawGainGold, vipGoldBonusPct);
+      const gainStones = calamityBossDef
+        ? calamityBossDef.stoneReward
+        : isNamahageBoss
         ? NAMAHAGE_BOSS_CONFIG.stoneReward
         : isSantaBoss
         ? CHRISTMAS_BOSS_CONFIG.stoneReward
@@ -1882,7 +2602,9 @@ export default function App() {
         : isDungeonElite
         ? 2
         : 1;
-      const gainShards = isNamahageBoss
+      const gainShards = calamityBossDef
+        ? calamityBossDef.shardReward
+        : isNamahageBoss
         ? NAMAHAGE_BOSS_CONFIG.shardReward
         : isSantaBoss
         ? CHRISTMAS_BOSS_CONFIG.shardReward
@@ -1899,17 +2621,32 @@ export default function App() {
         : 0;
       const gainMedals = isRaidBoss
         ? Math.max(1, Math.round(RAID_BOSS_CONFIG.medalReward * (raidCfg?.rewardMult || 1)))
+        : calamityBossDef
+        ? calamityBossDef.tier * 2
         : isNamahageBoss
         ? 5
         : isSantaBoss
         ? 4
         : 0;
-      const gainCasinoCoins = isNamahageBoss
+      const gainCasinoCoins = calamityBossDef
+        ? calamityBossDef.casinoCoinReward
+        : isNamahageBoss
         ? NAMAHAGE_BOSS_CONFIG.casinoCoinReward
         : isSantaBoss
         ? CHRISTMAS_BOSS_CONFIG.casinoCoinReward
         : 0;
-      const gainFulfillment = isNamahageBoss
+      const gainRoyalPassXp = calamityBossDef
+        ? calamityBossDef.royalPassXp
+        : isRaidBoss || isInfiniteBoss || isNamahageBoss || isSantaBoss
+        ? 45
+        : isBoss
+        ? 35
+        : isMiniBoss
+        ? 18
+        : 8;
+      const gainFulfillment = calamityBossDef
+        ? 14 + calamityBossDef.tier * 4
+        : isNamahageBoss
         ? 18
         : isSantaBoss
         ? 15
@@ -1921,7 +2658,9 @@ export default function App() {
         ? 10
         : 2;
 
-      const baseExp = isNamahageBoss
+      const baseExp = calamityBossDef
+        ? calamityBossDef.expReward
+        : isNamahageBoss
         ? NAMAHAGE_BOSS_CONFIG.expReward
         : isSantaBoss
         ? CHRISTMAS_BOSS_CONFIG.expReward
@@ -1948,11 +2687,17 @@ export default function App() {
           resolvedArchetype === 'orc_halberdier'
         ? 48
         : 35;
-      const gainExp = Math.round(
-        baseExp *
-          bonus.expMultiplier *
-          coopLink.expMultiplier *
-          (1 + astralKillBonuses.expGainPct / 100)
+      const vipExpBonusPct = playerRef.current.vipPass?.active
+        ? playerRef.current.vipPass.expBonusPct
+        : 0;
+      const gainExp = applyVipRewardBonus(
+        Math.round(
+          baseExp *
+            bonus.expMultiplier *
+            coopLink.expMultiplier *
+            (1 + astralKillBonuses.expGainPct / 100)
+        ),
+        vipExpBonusPct
       );
 
       if (miniBossCfg) {
@@ -2082,13 +2827,22 @@ export default function App() {
           infiniteFloor: nextFloor,
           highestInfiniteFloor: nextHighest,
           fulfillmentPts: (p.fulfillmentPts || 0) + gainFulfillment,
+          defeatedCalamityBossIds: calamityBossDef
+            ? {
+                ...(p.defeatedCalamityBossIds || {}),
+                [calamityBossDef.id]:
+                  ((p.defeatedCalamityBossIds || {})[calamityBossDef.id] || 0) + 1,
+              }
+            : p.defeatedCalamityBossIds,
           hp:
             p.hp > 0
               ? Math.min(
                   p.maxHp,
                   p.hp +
                     killHealExtra +
-                    (isNamahageBoss
+                    (calamityBossDef
+                      ? 420
+                      : isNamahageBoss
                       ? 520
                       : isSantaBoss
                       ? 450
@@ -2102,7 +2856,9 @@ export default function App() {
           mp: Math.min(
             p.maxMp,
             p.mp +
-              (isNamahageBoss
+              (calamityBossDef
+                ? 130
+                : isNamahageBoss
                 ? 160
                 : isSantaBoss
                 ? 140
@@ -2116,7 +2872,8 @@ export default function App() {
         if (rolledMapDrop) {
           withRewards = addTreasureMap(withRewards, rolledMapDrop, 1);
         }
-        return awardPlayerExp(withRewards, gainExp).updatedPlayer;
+        const withExp = awardPlayerExp(withRewards, gainExp).updatedPlayer;
+        return grantRoyalPassXp(withExp, gainRoyalPassXp).updatedPlayer;
       });
 
       const nextKills = runStatsRef.current.kills + 1;
@@ -2232,10 +2989,20 @@ export default function App() {
           .catch(() => {});
       }
 
-      // Plan 10: Daily Mission progress on monster & boss kills
+      // Plan 10: Daily & Weekly Mission progress on monster & boss kills
       advanceDailyMission('kill', 1);
+      advanceWeeklyMission('slay_monsters', 1);
       if (isBoss || isMiniBoss) {
         advanceDailyMission('boss_or_dungeon', 1);
+      }
+      if (isBoss || isRaidBoss || isInfiniteBoss || isSantaBoss || isNamahageBoss || calamityBossDef) {
+        advanceWeeklyMission('slay_bosses', 1);
+      }
+      if (calamityBossDef) {
+        advanceWeeklyMission('slay_calamity_bosses', 1);
+      }
+      if (isInfiniteBoss || (isLabyrinthMonster && isBoss)) {
+        advanceWeeklyMission('clear_dungeon_floor', 1);
       }
 
       setJournal((prev) => {
@@ -2363,6 +3130,12 @@ export default function App() {
         setTimeout(() => {
           worldApiRef.current?.startInfiniteBossFloor(nextFl);
         }, 1350);
+      } else if (calamityBossDef) {
+        soundFX.playVictory();
+        setActiveComboBanner(
+          `💀 災厄ボスNo.${calamityBossDef.index}【${calamityBossDef.name}】撃破！ (+${gainGold.toLocaleString()} G / コイン+${gainCasinoCoins} / パスXP+${gainRoyalPassXp})`
+        );
+        setTimeout(() => setActiveComboBanner(null), 4400);
       } else if (isBoss && !isLabyrinthMonster) {
         soundFX.playVictory();
         setRunSnapshot({
@@ -2444,13 +3217,21 @@ export default function App() {
 
       addChat(
         'combat',
-        isInfiniteBoss ? 'BossRush' : isLabyrinthMonster ? 'Labyrinth' : 'Combat',
-        isInfiniteBoss
+        calamityBossDef
+          ? 'CalamityBoss'
+          : isInfiniteBoss
+          ? 'BossRush'
+          : isLabyrinthMonster
+          ? 'Labyrinth'
+          : 'Combat',
+        calamityBossDef
+          ? `💀 【災厄ボスNo.${calamityBossDef.index}】『${calamityBossDef.name}』を撃破！ (+${gainGold.toLocaleString()} G / +${gainExp} EXP / 強化石+${gainStones} / コイン+${gainCasinoCoins} / パスXP+${gainRoyalPassXp})${lootNotice}${dropNotice}`
+          : isInfiniteBoss
           ? `【無限階層ボスラッシュ】第${infiniteFloor}層『${mName}』撃破！ (+${gainGold.toLocaleString()} G / +${gainExp} EXP / 魔石+${gainStones} / 結晶+${gainShards})${rankingNotice}${lootNotice} → 第${infiniteFloor! + 1}層ボス出現！${dropNotice}`
           : `${mName} を討伐！ (+${gainGold.toLocaleString()} G / +${gainExp} EXP / 精錬魔石+${gainStones})${lootNotice}${dropNotice}`
       );
     },
-    [addChat]
+    [addChat, advanceDailyMission, advanceWeeklyMission]
   );
 
   // Labyrinth Treasure Chest, Lost Villager & Infinite Boss Rush Gimmick Handlers (supports both 1st & 2nd Labyrinth)
@@ -2631,8 +3412,9 @@ export default function App() {
         addChat('system', 'LevelUp', expPreview.message);
       }
       advanceDailyMission('gather_or_fish', 1);
+      advanceWeeklyMission('gather_or_fish', 1);
     },
-    [addChat, advanceDailyMission]
+    [addChat, advanceDailyMission, advanceWeeklyMission]
   );
 
   // Guaranteed synchronous & state-verified Player Damage and Death handler + Floating Incoming Damage Popup
@@ -2769,33 +3551,41 @@ export default function App() {
       posRef.current = nextPos;
       setPos(nextPos);
       const now = Date.now();
+      const syncMinInterval =
+        remotePeersCountRef.current > 0
+          ? WS_OPTIMIZATION_CONSTANTS.CLIENT_SYNC_INTERVAL_MS
+          : WS_OPTIMIZATION_CONSTANTS.CLIENT_SOLO_SYNC_INTERVAL_MS;
       if (
         wsRef.current &&
         wsRef.current.readyState === WebSocket.OPEN &&
-        now - lastSyncSentAtRef.current >= 60
+        now - lastSyncSentAtRef.current >= syncMinInterval
       ) {
-        lastSyncSentAtRef.current = now;
         const curP = playerRef.current;
         const inLab = nextPos.x < -135 && nextPos.z < -135;
         const inInf = !inLab && Math.hypot(nextPos.x - 0, nextPos.z - -135) <= 22.5;
         const zone = inLab ? 'labyrinth' : inInf ? 'infinite' : 'overworld';
-        try {
-          wsRef.current.send(
-            JSON.stringify({
-              type: 'sync',
-              name: curP.name,
-              level: curP.level,
-              title: curP.activeTitle,
-              job: curP.job,
-              ...nextPos,
-              zone,
-              labyrinthFloor: curP.labyrinthFloor || 1,
-              infiniteFloor: curP.infiniteFloor || 1,
-              hp: curP.hp,
-              maxHp: curP.maxHp,
-            })
-          );
-        } catch {}
+        const delta = buildClientSyncDelta(lastSentSyncSnapshotRef.current, {
+          name: curP.name,
+          level: curP.level,
+          title: curP.activeTitle,
+          job: curP.job,
+          x: nextPos.x,
+          y: nextPos.y,
+          z: nextPos.z,
+          rotation: quantizeRotation(nextPos.rotation),
+          zone,
+          labyrinthFloor: curP.labyrinthFloor || 1,
+          infiniteFloor: curP.infiniteFloor || 1,
+          hp: curP.hp,
+          maxHp: curP.maxHp,
+        });
+        if (delta) {
+          lastSyncSentAtRef.current = now;
+          lastSentSyncSnapshotRef.current = delta.snapshot;
+          try {
+            wsRef.current.send(JSON.stringify(delta.packet));
+          } catch {}
+        }
       }
 
       // Plan 09: Automatic World Landmark first-visit discovery check (throttled every 600ms)
@@ -2822,10 +3612,46 @@ export default function App() {
     [addChat]
   );
 
-  // Keyboard shortcuts (Escape, 1-4 skills, Q dodge, Tab/F lock-on, Z-B combat items, H cinema, M worldmap, ? guide)
+  // Keyboard shortcuts (Escape, customizable PC keybinds, Tab lock-on, Z-B combat items, H cinema, ? guide)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (document.activeElement?.tagName === 'INPUT') return;
+      // Strictly hidden Admin Operations Console toggle: Ctrl + Shift + Alt + A
+      if (e.ctrlKey && e.shiftKey && e.altKey && e.code === 'KeyA') {
+        e.preventDefault();
+        setHiddenAdminConsoleOpen((prev) => !prev);
+        return;
+      }
+      if (document.activeElement?.tagName === 'INPUT' || document.activeElement?.tagName === 'TEXTAREA') return;
+      if (hiddenAdminConsoleOpen) {
+        if (e.code === 'Escape') {
+          setHiddenAdminConsoleOpen(false);
+        }
+        return;
+      }
+      if (royalPassModalOpen) {
+        if (e.code === 'Escape') setRoyalPassModalOpen(false);
+        return;
+      }
+      if (weeklyMissionsModalOpen) {
+        if (e.code === 'Escape') setWeeklyMissionsModalOpen(false);
+        return;
+      }
+      if (calamityBossModalOpen) {
+        if (e.code === 'Escape') setCalamityBossModalOpen(false);
+        return;
+      }
+      if (billingModalOpen) {
+        if (e.code === 'Escape') {
+          setBillingModalOpen(false);
+        }
+        return;
+      }
+      if (controlSettingsOpen) {
+        if (e.code === 'Escape') {
+          setControlSettingsOpen(false);
+        }
+        return;
+      }
       if (gameState === 'title') return;
 
       if (e.code === 'Escape') {
@@ -2857,20 +3683,39 @@ export default function App() {
         return;
       }
 
-      const k = e.key.toUpperCase();
+      const kb = controlPrefs.pc.keyBindings;
+      const code = e.code;
       const curEquippedSkills = getEquippedSkills(playerRef.current);
-      if (k === '1') useSkill(curEquippedSkills[0]);
-      else if (k === '2') useSkill(curEquippedSkills[1]);
-      else if (k === '3') useSkill(curEquippedSkills[2]);
-      else if (k === '4') useSkill(curEquippedSkills[3]);
-      else if (k === 'Q') handleTriggerDodge();
-      else if (k === 'F') {
+
+      if (code === kb.skill1) {
+        useSkill(curEquippedSkills[0]);
+        return;
+      }
+      if (code === kb.skill2) {
+        useSkill(curEquippedSkills[1]);
+        return;
+      }
+      if (code === kb.skill3) {
+        useSkill(curEquippedSkills[2]);
+        return;
+      }
+      if (code === kb.skill4) {
+        useSkill(curEquippedSkills[3]);
+        return;
+      }
+      if (code === kb.dodge) {
+        handleTriggerDodge();
+        return;
+      }
+      if (code === kb.lockOn) {
         if (treasureCompassRef.current?.canDig) {
           handleExcavateTreasureRef.current();
         } else {
           handleCycleTargetLock();
         }
-      } else if (k === 'E') {
+        return;
+      }
+      if (code === kb.attack) {
         const inSec = posRef.current.x > 165 && posRef.current.z < -165;
         const chestOpened = inSec
           ? secondLabyrinthChestOpenedRef.current
@@ -2884,7 +3729,31 @@ export default function App() {
         } else {
           useSkill(NORMAL_ATTACK_SKILL);
         }
-      } else if (k === 'Z' || k === 'X' || k === 'C' || k === 'V' || k === 'B') {
+        return;
+      }
+      if (code === kb.worldMap) {
+        setActiveModal((m) => (m === 'worldmap' ? null : 'worldmap'));
+        return;
+      }
+      if (code === kb.inventory) {
+        setActiveModal((m) => (m === 'inventory' ? null : 'inventory'));
+        return;
+      }
+
+      // Skip secondary default keys if they were rebound to movement/jump/dash
+      if (
+        code === kb.moveUp ||
+        code === kb.moveDown ||
+        code === kb.moveLeft ||
+        code === kb.moveRight ||
+        code === kb.jump ||
+        code === kb.dash
+      ) {
+        return;
+      }
+
+      const k = e.key.toUpperCase();
+      if (k === 'Z' || k === 'X' || k === 'C' || k === 'V' || k === 'B') {
         const hotkeyIdx = ['Z', 'X', 'C', 'V', 'B'].indexOf(k);
         const cItem = COMBAT_ITEMS[hotkeyIdx];
         if (cItem) {
@@ -2892,8 +3761,6 @@ export default function App() {
         }
       } else if (k === 'H') {
         setCinemaMode((c) => !c);
-      } else if (k === 'M') {
-        setActiveModal((m) => (m === 'worldmap' ? null : 'worldmap'));
       } else if (k === 'T') {
         setAstralInitialTab('constellation');
         setActiveModal((m) => (m === 'astral' ? null : 'astral'));
@@ -2905,7 +3772,6 @@ export default function App() {
       else if (k === 'O') setActiveModal((m) => (m === 'emote' ? null : 'emote'));
       else if (k === 'G') setActiveModal((m) => (m === 'guild' ? null : 'guild'));
       else if (k === 'L') setActiveModal((m) => (m === 'journal' ? null : 'journal'));
-      else if (k === 'I') setActiveModal((m) => (m === 'inventory' ? null : 'inventory'));
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
@@ -2913,6 +3779,13 @@ export default function App() {
     gameState,
     activeModal,
     menuOpen,
+    controlSettingsOpen,
+    billingModalOpen,
+    royalPassModalOpen,
+    weeklyMissionsModalOpen,
+    calamityBossModalOpen,
+    hiddenAdminConsoleOpen,
+    controlPrefs.pc.keyBindings,
     useSkill,
     addChat,
     handleOpenLabyrinthChest,
@@ -2949,9 +3822,12 @@ export default function App() {
             : updated;
         });
       }
+      if (result.status === 'success' || result.status === 'failed') {
+        advanceWeeklyMission('enhance_gear', 1);
+      }
       addChat('system', 'Blacksmith', result.message);
     },
-    [addChat]
+    [addChat, advanceWeeklyMission]
   );
 
   const handleEnhanceWeapon = useCallback(
@@ -3118,10 +3994,13 @@ export default function App() {
     (slot: EquipmentSlot, targetLv: number) => {
       const res = attemptBatchGearEnhance(playerRef.current, slot, targetLv, () => Math.random() * 100);
       setPlayer(res.updatedPlayer);
+      if (res.attempts > 0) {
+        advanceWeeklyMission('enhance_gear', res.attempts);
+      }
       soundFX.playEnhance(res.successes > 0);
       addChat('system', 'Blacksmith', res.message);
     },
-    [addChat]
+    [addChat, advanceWeeklyMission]
   );
 
   // Enchant an equipped slot (weapon / armor / accessory)
@@ -4953,6 +5832,7 @@ export default function App() {
       );
     }
     advanceDailyMission('gather_or_fish', 1);
+    advanceWeeklyMission('gather_or_fish', 1);
   };
 
   // Astral Constellation Skill Tree & Ancient Map Treasure Hunt handlers
@@ -5190,6 +6070,7 @@ export default function App() {
       if (res.success) {
         playerRef.current = res.updatedPlayer;
         setPlayer(res.updatedPlayer);
+        advanceWeeklyMission('play_casino', 1);
         soundFX.playRouletteSpin();
         if (res.payout > 0) {
           if (res.payout >= betCoins * 8) {
@@ -5210,7 +6091,7 @@ export default function App() {
         outcomeLabel: res.outcomeLabel,
       };
     },
-    [addChat]
+    [addChat, advanceWeeklyMission]
   );
 
   const handlePlayCasinoHighLow = useCallback(
@@ -5219,6 +6100,7 @@ export default function App() {
       if (res.success) {
         playerRef.current = res.updatedPlayer;
         setPlayer(res.updatedPlayer);
+        advanceWeeklyMission('play_casino', 1);
         if (res.result === 'win') {
           soundFX.playCatch();
           addChat('system', 'Casino', `🃏 ハイ&ロー：${res.outcomeLabel}`);
@@ -5238,7 +6120,7 @@ export default function App() {
         outcomeLabel: res.outcomeLabel,
       };
     },
-    [addChat]
+    [addChat, advanceWeeklyMission]
   );
 
   const handlePlayCasinoRoulette = useCallback(
@@ -5247,6 +6129,7 @@ export default function App() {
       if (res.success) {
         playerRef.current = res.updatedPlayer;
         setPlayer(res.updatedPlayer);
+        advanceWeeklyMission('play_casino', 1);
         soundFX.playRouletteSpin();
         if (res.won) {
           if (res.payout >= betCoins * 10) {
@@ -5268,7 +6151,7 @@ export default function App() {
         outcomeLabel: res.outcomeLabel,
       };
     },
-    [addChat]
+    [addChat, advanceWeeklyMission]
   );
 
   const handleRedeemCasinoPrize = useCallback(
@@ -5783,6 +6666,7 @@ export default function App() {
         activeTreasureHunt={getTreasureHuntState(player).activeHunt}
         constellationMoveSpeedPct={computeConstellationBonuses(player).moveSpeedPct}
         activeRadarPin={activeRadarPin}
+        controlPrefs={controlPrefs}
         remotePeers={remotePeers}
         worldApiRef={worldApiRef}
         radarCanvasRef={radarCanvasRef}
@@ -5808,6 +6692,7 @@ export default function App() {
         onClimbSecondLabyrinthStairs={handleClimbSecondLabyrinthStairs}
         onInfiniteBarrierBlocked={handleInfiniteBarrierBlocked}
         onInfiniteBossGimmick={handleInfiniteBossGimmick}
+        onCalamityBossGimmick={handleCalamityBossGimmick}
         onRaidBossAutoSpawn={handleRaidBossAutoSpawn}
         onMonsterAiEvent={handleMonsterAiEvent}
         onDodgeStateChange={setDodgeState}
@@ -5815,6 +6700,43 @@ export default function App() {
         onLockedTargetUpdate={setLockedTarget}
         onTreasureCompassUpdate={handleTreasureCompassUpdate}
       />
+
+      {/* Chaotic Boss Blind-Smoke Vignette Overlay (NO backdrop-blur) */}
+      {gameState === 'playing' && blindSmokeActive && (
+        <div
+          aria-hidden="true"
+          className="fixed inset-0 z-20 pointer-events-none"
+          style={{
+            background:
+              'radial-gradient(circle at center, rgba(15,23,42,0.18) 18%, rgba(24,10,48,0.88) 58%, rgba(5,5,14,0.97) 100%)',
+          }}
+        />
+      )}
+
+      {/* Active Chaotic Boss Gimmick Alert Banner */}
+      {gameState === 'playing' && activeGimmickAlert && (
+        <div
+          role="status"
+          aria-live="assertive"
+          className="fixed top-20 left-1/2 -translate-x-1/2 z-30 pointer-events-none max-w-[92vw]"
+        >
+          <div className="px-4 py-2 rounded-xl border-2 border-fuchsia-400/85 bg-slate-950/92 text-fuchsia-100 shadow-2xl text-xs sm:text-sm font-extrabold flex items-center gap-2">
+            <span>{BOSS_GIMMICK_META[activeGimmickAlert.gimmick].icon}</span>
+            <span className="truncate">
+              [{activeGimmickAlert.bossName}] {activeGimmickAlert.text}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Live Ops Announcement Banner (only shown if set by admin) */}
+      {opsStatus.announcement && (
+        <div className="fixed top-1.5 left-1/2 -translate-x-1/2 z-30 pointer-events-none max-w-[92vw]">
+          <div className="px-3.5 py-1 rounded-lg border border-amber-400/60 bg-slate-950/92 text-amber-200 text-[11px] font-bold shadow-lg truncate">
+            📢 お知らせ: {opsStatus.announcement}
+          </div>
+        </div>
+      )}
 
       {/* 1.2. Adaptive Graphics Quality Toast Banner (Top Center, non-blocking) */}
       {gameState === 'playing' && qualityToast && (
@@ -5940,7 +6862,24 @@ export default function App() {
         )}
 
       {/* 2. Title Screen Overlay */}
-      {gameState === 'title' && <TitleScreen onStartGame={handleStartGame} />}
+      {gameState === 'title' && (
+        <TitleScreen
+          onStartGame={handleStartGame}
+          onOpenControlSettings={() => handleOpenControlSettings()}
+          settingsOpen={controlSettingsOpen}
+          controlHintText={`スマホ: ${
+            controlPrefs.mobile.handedness === 'left' ? '右手移動・左手攻撃' : '左手移動・右手攻撃'
+          } (サイズ ${Math.round(controlPrefs.mobile.actionButtonScale * 100)}%) / PC: ${formatKeyCodeLabel(
+            controlPrefs.pc.keyBindings.moveUp
+          )}${formatKeyCodeLabel(controlPrefs.pc.keyBindings.moveLeft)}${formatKeyCodeLabel(
+            controlPrefs.pc.keyBindings.moveDown
+          )}${formatKeyCodeLabel(controlPrefs.pc.keyBindings.moveRight)} · ${formatKeyCodeLabel(
+            controlPrefs.pc.keyBindings.dash
+          )} · ${formatKeyCodeLabel(controlPrefs.pc.keyBindings.jump)} · ${formatKeyCodeLabel(
+            controlPrefs.pc.keyBindings.attack
+          )}攻撃`}
+        />
+      )}
 
       {/* 3. Playing HUD Layer (Clean, High-Contrast, Non-Obstructive Layout) */}
       {gameState !== 'title' && (
@@ -7628,7 +8567,58 @@ export default function App() {
                         Lv.{player.level} · {player.gold.toLocaleString()} G · 魔石{player.stones} · 結晶{player.equipShards || 0} · {weeklyDayMods.shortLabel}
                       </p>
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        data-testid="menu-open-royalpass-btn"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          setRoyalPassModalOpen(true);
+                        }}
+                        className="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-amber-950/90 hover:bg-amber-900 border border-amber-400/80 text-amber-200 text-xs font-extrabold cursor-pointer whitespace-nowrap flex items-center gap-1"
+                      >
+                        <span>🎖️ ロイヤルパス</span>
+                        {getRoyalPassClaimableCount(player) > 0 && (
+                          <span className="px-1.5 rounded bg-amber-400 text-slate-950 text-[10px] font-black tabular-nums">
+                            {getRoyalPassClaimableCount(player)}
+                          </span>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="menu-open-weekly-btn"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          setWeeklyMissionsModalOpen(true);
+                        }}
+                        className="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-sky-950/90 hover:bg-sky-900 border border-sky-400/80 text-sky-200 text-xs font-extrabold cursor-pointer whitespace-nowrap flex items-center gap-1"
+                      >
+                        <span>📆 ウィークリー</span>
+                        {getClaimableWeeklyMissionCount(player) > 0 && (
+                          <span className="px-1.5 rounded bg-sky-400 text-slate-950 text-[10px] font-black tabular-nums">
+                            {getClaimableWeeklyMissionCount(player)}
+                          </span>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="menu-open-calamity-btn"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          setCalamityBossModalOpen(true);
+                        }}
+                        className="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-rose-950/90 hover:bg-rose-900 border border-rose-400/80 text-rose-200 text-xs font-extrabold cursor-pointer whitespace-nowrap"
+                      >
+                        💀 災厄ボス25
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="menu-open-billing-btn"
+                        onClick={handleOpenBillingShop}
+                        className="min-h-[38px] px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold cursor-pointer whitespace-nowrap shadow"
+                      >
+                        💎 課金ショップ
+                      </button>
                       <button
                         type="button"
                         data-testid="menu-close-btn"
@@ -7979,6 +8969,14 @@ export default function App() {
                           </button>
                           <button
                             type="button"
+                            data-testid="menu-open-control-settings-btn"
+                            onClick={() => handleOpenControlSettings()}
+                            className="min-h-[36px] px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 border border-amber-200 text-[11px] font-extrabold cursor-pointer shadow"
+                          >
+                            ⚙️ スマホ・PC操作＆サイズ詳細カスタマイズ
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => setTouchControlsEnabled((v) => !v)}
                             className={`min-h-[36px] px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer ${
                               touchControlsEnabled
@@ -8230,6 +9228,9 @@ export default function App() {
             onPlayCasinoHighLow={handlePlayCasinoHighLow}
             onPlayCasinoRoulette={handlePlayCasinoRoulette}
             onRedeemCasinoPrize={handleRedeemCasinoPrize}
+            onDeductCoinsForKaroPay={handleDeductCoinsForKaroPay}
+            onClaimCashoutRefund={handleClaimCashoutRefund}
+            cashoutEnabled={opsStatus.cashoutEnabled}
             multiplayerRoomId={multiplayerRoomId}
             multiplayerStatus={multiplayerStatus}
             multiplayerLatencyMs={multiplayerLatencyMs}
@@ -8659,9 +9660,16 @@ export default function App() {
                     gameState === 'playing' &&
                     !activeModal &&
                     !menuOpen &&
+                    !controlSettingsOpen &&
+                    !billingModalOpen &&
+                    !royalPassModalOpen &&
+                    !weeklyMissionsModalOpen &&
+                    !calamityBossModalOpen &&
+                    !hiddenAdminConsoleOpen &&
                     !mobileMapOpen
                   }
                   unifiedMode={true}
+                  settings={controlPrefs.mobile}
                   dashActive={mobileDashActive}
                   dodgeCooldown={dodgeState.cooldownRemaining}
                   targetLocked={Boolean(lockedTarget)}
@@ -8853,6 +9861,34 @@ export default function App() {
                     >
                       🎮{touchControlsEnabled ? 'ON' : 'OFF'}
                     </button>
+
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      data-testid="mobile-open-billing-btn"
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        handleOpenBillingShop();
+                      }}
+                      className="min-h-[38px] px-2 rounded-lg border border-amber-400/80 bg-amber-500/20 text-amber-200 text-[10px] font-extrabold cursor-pointer whitespace-nowrap shrink-0"
+                      title="KaroPay課金ショップを開く"
+                    >
+                      💎課金
+                    </button>
+
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      data-testid="mobile-open-control-settings-btn"
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        handleOpenControlSettings('mobile');
+                      }}
+                      className="min-h-[38px] px-2 rounded-lg border border-amber-400/70 bg-slate-900 text-amber-200 text-[10px] font-extrabold cursor-pointer whitespace-nowrap shrink-0"
+                      title="ボタンサイズ・配置・感度を調整"
+                    >
+                      ⚙️調整
+                    </button>
                   </div>
 
                   {/* Always-Pinned MENU Button (never scrolls off-screen on narrow phones) */}
@@ -8886,8 +9922,15 @@ export default function App() {
                 touchControlsEnabled &&
                 gameState === 'playing' &&
                 !activeModal &&
-                !menuOpen
+                !menuOpen &&
+                !controlSettingsOpen &&
+                !billingModalOpen &&
+                !royalPassModalOpen &&
+                !weeklyMissionsModalOpen &&
+                !calamityBossModalOpen &&
+                !hiddenAdminConsoleOpen
               }
+              settings={controlPrefs.mobile}
               dashActive={mobileDashActive}
               dodgeCooldown={dodgeState.cooldownRemaining}
               targetLocked={Boolean(lockedTarget)}
@@ -8899,7 +9942,7 @@ export default function App() {
               onResetCamera={handleTouchResetCamera}
             />
 
-            <div className="pointer-events-auto flex items-center gap-1.5">
+            <div className="pointer-events-auto flex items-center gap-1.5 flex-wrap justify-center">
               <button
                 type="button"
                 tabIndex={-1}
@@ -8942,6 +9985,19 @@ export default function App() {
                 title="上画面をスッキリ開け、全UIを下画面にまとめたスマホ専用レイアウトへ切り替えます"
               >
                 📱 スマホ下画面UI
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="pc-open-control-settings-btn"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  handleOpenControlSettings('pc');
+                }}
+                className="bg-slate-950/95 hover:bg-slate-800 border border-sky-400/70 text-sky-200 text-[11px] font-bold px-2.5 py-1 rounded-t-lg shadow-lg cursor-pointer whitespace-nowrap transition"
+                title="PCキー配置・カメラ感度・スマホパッドの大きさをカスタマイズします"
+              >
+                ⚙️ 操作カスタマイズ
               </button>
               {hudCollapsed && (
                 <button
@@ -9241,9 +10297,16 @@ export default function App() {
                       )}
                     </div>
 
-                    {/* 0-Cooldown Normal Attack + 4 Customizable Cooldown Skills + Dodge Roll [Q] */}
+                    {/* 0-Cooldown Normal Attack + 4 Customizable Cooldown Skills + Dodge Roll */}
                     <div
                       data-testid="combat-hotbar"
+                      style={{
+                        transform:
+                          controlPrefs.pc.hudScale !== 1
+                            ? `scale(${controlPrefs.pc.hudScale})`
+                            : undefined,
+                        transformOrigin: 'bottom center',
+                      }}
                       className="flex flex-nowrap items-stretch justify-start sm:justify-center gap-1.5 bg-slate-950/95 border border-slate-700/90 p-1.5 rounded-xl shadow-2xl overflow-x-auto no-scrollbar max-w-full"
                     >
                       {/* 0-Cooldown Normal Attack Button */}
@@ -9259,7 +10322,8 @@ export default function App() {
                       >
                         <div className="flex justify-between items-center w-full gap-1">
                           <span className="text-[9px] bg-emerald-400 text-slate-950 px-1 rounded font-extrabold whitespace-nowrap">
-                            Click/E
+                            {controlPrefs.pc.leftClickAttack ? 'Click/' : ''}
+                            {formatKeyCodeLabel(controlPrefs.pc.keyBindings.attack)}
                           </span>
                           <span className="text-[9px] font-mono-num font-extrabold text-emerald-300 whitespace-nowrap">
                             {normalAttackEff.level > 1 ? `Lv.${normalAttackEff.level}` : 'CT 0s'}
@@ -9274,12 +10338,20 @@ export default function App() {
                       </button>
 
                       {/* 4 Equipped Skills with Level & Cooldown Timer Overlays */}
-                      {equippedSkills.map((s) => {
+                      {equippedSkills.map((s, skillIdx) => {
                         const eff = getEffectiveSkillStats(player, s);
                         const enoughMp = player.mp >= eff.mpCost;
                         const cdRemaining = skillCooldowns[s.key] || 0;
                         const onCooldown = cdRemaining > 0;
                         const wBonus = getWeatherSkillBonus(weather, s.id);
+                        const boundSkillCode =
+                          skillIdx === 0
+                            ? controlPrefs.pc.keyBindings.skill1
+                            : skillIdx === 1
+                            ? controlPrefs.pc.keyBindings.skill2
+                            : skillIdx === 2
+                            ? controlPrefs.pc.keyBindings.skill3
+                            : controlPrefs.pc.keyBindings.skill4;
                         return (
                           <button
                             key={s.key}
@@ -9315,7 +10387,7 @@ export default function App() {
                             )}
                             <div className="flex justify-between items-center w-full gap-0.5">
                               <span className="text-[10px] bg-amber-500/20 text-amber-300 px-1 rounded font-mono-num font-bold whitespace-nowrap">
-                                {s.key}
+                                {formatKeyCodeLabel(boundSkillCode)}
                                 {eff.level > 1 && (
                                   <span className="text-cyan-300 ml-0.5">+{eff.level - 1}</span>
                                 )}
@@ -9342,7 +10414,7 @@ export default function App() {
                         );
                       })}
 
-                      {/* Plan 01: Dodge Roll [Q] Button with Live Cooldown */}
+                      {/* Plan 01: Dodge Roll Button with Live Cooldown & Dynamic Keybind */}
                       <button
                         type="button"
                         tabIndex={-1}
@@ -9351,7 +10423,7 @@ export default function App() {
                           e.currentTarget.blur();
                           handleTriggerDodge();
                         }}
-                        title="回避ステップ ([Q]キー) — 0.4秒無敵・ジャスト回避でMP+20 & スキル1.5倍"
+                        title={`回避ステップ ([${formatKeyCodeLabel(controlPrefs.pc.keyBindings.dodge)}]キー) — 0.4秒無敵・ジャスト回避でMP+20 & スキル1.5倍`}
                         className={`relative w-[68px] sm:w-[88px] h-[56px] sm:h-[64px] shrink-0 rounded-lg border-2 flex flex-col justify-between p-1.5 transition cursor-pointer text-left overflow-hidden ${
                           dodgeState.cooldownRemaining > 0.05
                             ? 'bg-slate-950 border-slate-700 opacity-75'
@@ -9368,7 +10440,7 @@ export default function App() {
                         )}
                         <div className="flex justify-between items-center w-full gap-1">
                           <span className="text-[9px] bg-cyan-400 text-slate-950 px-1 rounded font-extrabold">
-                            Q
+                            {formatKeyCodeLabel(controlPrefs.pc.keyBindings.dodge)}
                           </span>
                           <span className="text-[9px] font-mono-num text-cyan-200 font-bold">
                             2.5s
@@ -9468,6 +10540,95 @@ export default function App() {
                         </button>
                       ));
                     })()}
+
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      data-testid="dock-open-royalpass-btn"
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        setMenuOpen(false);
+                        setActiveModal(null);
+                        setRoyalPassModalOpen((v) => !v);
+                      }}
+                      className={`px-2.5 py-1.5 rounded-lg border text-xs font-extrabold transition cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1 ${
+                        royalPassModalOpen
+                          ? 'bg-amber-400 border-amber-200 text-slate-950'
+                          : 'bg-amber-950/80 hover:bg-amber-900 border-amber-400/70 text-amber-200'
+                      }`}
+                    >
+                      <span>🎖️ ロイヤルパス</span>
+                      {getRoyalPassClaimableCount(player) > 0 && (
+                        <span className="px-1.5 py-0.2 rounded bg-amber-400 text-slate-950 text-[10px] font-extrabold font-mono-num">
+                          {getRoyalPassClaimableCount(player)}
+                        </span>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      data-testid="dock-open-weekly-btn"
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        setMenuOpen(false);
+                        setActiveModal(null);
+                        setWeeklyMissionsModalOpen((v) => !v);
+                      }}
+                      className={`px-2.5 py-1.5 rounded-lg border text-xs font-extrabold transition cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1 ${
+                        weeklyMissionsModalOpen
+                          ? 'bg-sky-400 border-sky-200 text-slate-950'
+                          : 'bg-sky-950/80 hover:bg-sky-900 border-sky-400/70 text-sky-200'
+                      }`}
+                    >
+                      <span>📆 ウィークリー</span>
+                      {getClaimableWeeklyMissionCount(player) > 0 && (
+                        <span className="px-1.5 py-0.2 rounded bg-sky-400 text-slate-950 text-[10px] font-extrabold font-mono-num">
+                          {getClaimableWeeklyMissionCount(player)}
+                        </span>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      data-testid="dock-open-calamity-btn"
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        setMenuOpen(false);
+                        setActiveModal(null);
+                        setCalamityBossModalOpen((v) => !v);
+                      }}
+                      className={`px-2.5 py-1.5 rounded-lg border text-xs font-extrabold transition cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1 ${
+                        calamityBossModalOpen
+                          ? 'bg-rose-400 border-rose-200 text-slate-950'
+                          : 'bg-rose-950/80 hover:bg-rose-900 border-rose-400/70 text-rose-200'
+                      }`}
+                    >
+                      <span>💀 災厄ボス25</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      data-testid="dock-open-billing-btn"
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        handleOpenBillingShop();
+                      }}
+                      className={`px-2.5 py-1.5 rounded-lg border text-xs font-extrabold transition cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1 ${
+                        billingModalOpen
+                          ? 'bg-amber-400 border-amber-200 text-slate-950'
+                          : 'bg-amber-500/20 hover:bg-amber-500/30 border-amber-400/70 text-amber-200'
+                      }`}
+                    >
+                      <span>💎 課金ショップ</span>
+                      {player.vipPass?.active && (
+                        <span className="px-1 rounded bg-amber-400 text-slate-950 text-[10px] font-black">
+                          VIP
+                        </span>
+                      )}
+                    </button>
 
                     <span className="lg:hidden h-5 w-px bg-slate-700/80 mx-0.5" />
 
@@ -9683,6 +10844,68 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* Customizable Smartphone & PC Controls / Initial Defaults Modal */}
+      <ControlSettingsModal
+        open={controlSettingsOpen}
+        initialTab={controlSettingsTab}
+        preferences={controlPrefs}
+        onChange={handleUpdateControlPrefs}
+        onClose={() => setControlSettingsOpen(false)}
+      />
+
+      {/* KaroPay Server-Verified In-Game Billing Shop Modal */}
+      <BillingShopModal
+        open={billingModalOpen}
+        onClose={() => setBillingModalOpen(false)}
+        player={player}
+        config={billingConfig}
+        orders={billingOrders}
+        activeOrder={activeBillingOrder}
+        busyKey={billingBusyKey}
+        notice={billingNotice}
+        onCreateOrder={handleCreateBillingOrder}
+        onVerifyOrder={handleVerifyBillingOrder}
+        onCancelOrder={handleCancelBillingOrder}
+        onRefreshOrders={() => fetchBillingOrders()}
+      />
+
+      {/* Royal Pass (20-Tier Seasonal Progression) */}
+      <RoyalPassModal
+        open={royalPassModalOpen}
+        onClose={() => setRoyalPassModalOpen(false)}
+        player={player}
+        onClaimReward={handleClaimRoyalPassReward}
+        onClaimAll={handleClaimAllRoyalPassRewards}
+        onOpenRoyalPassPurchase={handleOpenRoyalPassPurchase}
+      />
+
+      {/* Weekly Missions */}
+      <WeeklyMissionsModal
+        open={weeklyMissionsModalOpen}
+        onClose={() => setWeeklyMissionsModalOpen(false)}
+        player={player}
+        onClaimMission={handleClaimWeeklyMission}
+        onOpenRoyalPass={() => {
+          setWeeklyMissionsModalOpen(false);
+          setRoyalPassModalOpen(true);
+        }}
+      />
+
+      {/* 25 Calamity Bosses Compendium & Summoner */}
+      <CalamityBossModal
+        open={calamityBossModalOpen}
+        onClose={() => setCalamityBossModalOpen(false)}
+        player={player}
+        onSummonBoss={handleSummonCalamityBoss}
+      />
+
+      {/* Strictly Hidden Admin Operations Console (Zero visible triggers in player UI) */}
+      <HiddenAdminConsoleModal
+        open={hiddenAdminConsoleOpen}
+        onClose={() => setHiddenAdminConsoleOpen(false)}
+        onOpsConfigUpdated={fetchOpsStatus}
+      />
     </div>
   );
 }

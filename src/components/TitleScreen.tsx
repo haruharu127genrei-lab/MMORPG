@@ -4,14 +4,23 @@ import { usePWAInstall } from '../hooks/usePWAInstall';
 
 interface TitleScreenProps {
   onStartGame: () => void;
+  onOpenControlSettings?: () => void;
+  settingsOpen?: boolean;
+  controlHintText?: string;
 }
 
-export const TitleScreen: React.FC<TitleScreenProps> = ({ onStartGame }) => {
+export const TitleScreen: React.FC<TitleScreenProps> = ({
+  onStartGame,
+  onOpenControlSettings,
+  settingsOpen = false,
+  controlHintText,
+}) => {
   const { isTouchDevice, isPortrait, enterLandscapeFullscreen } = usePWAInstall();
   const [portraitTipDismissed, setPortraitTipDismissed] = useState(false);
 
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
+      if (settingsOpen) return;
       if (e.code === 'Enter' || e.code === 'Space') {
         e.preventDefault();
         onStartGame();
@@ -19,7 +28,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({ onStartGame }) => {
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [onStartGame]);
+  }, [onStartGame, settingsOpen]);
 
   const handleStartWithMobileOrientation = () => {
     if (isTouchDevice) {
@@ -105,7 +114,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({ onStartGame }) => {
           サンクチュアリ平原を舞台に、二次職スキル連携・古代鍛冶炉での武具精錬オーラ・生活採取と錬金調理・そして巨大ワールドボス「獄炎竜イグニス」の部位破壊討伐に挑む3DアクションRPG。
         </p>
 
-        <div className="flex flex-wrap items-center gap-3 sm:gap-4">
+        <div className="flex flex-wrap items-center gap-3 sm:gap-3.5">
           <button
             type="button"
             data-start="true"
@@ -117,13 +126,27 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({ onStartGame }) => {
           >
             ワールドへ接続して冒険を始める
           </button>
+          {onOpenControlSettings && (
+            <button
+              type="button"
+              data-testid="title-open-control-settings-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onOpenControlSettings();
+              }}
+              className="min-h-[44px] px-4 py-3 rounded-lg border border-sky-400/70 bg-slate-900/95 hover:bg-slate-800 text-sky-100 font-bold text-xs sm:text-sm tracking-wide transition cursor-pointer shadow-lg whitespace-nowrap shrink-0"
+            >
+              ⚙️ 操作・初期設定
+            </button>
+          )}
           <PWAInstallButton />
         </div>
       </div>
 
       {/* Bottom single-line flat borderless control hint */}
       <div className="text-[11px] sm:text-xs text-slate-300/90 tracking-wide leading-relaxed">
-        スマホ: 横画面フルスクリーン推奨 · 左スティック移動 · 画面ドラッグ視点回転 · タップ攻撃 / PC: WASD · Shift · Space · 1–4 スキル
+        {controlHintText ||
+          'スマホ: 横画面フルスクリーン推奨 · 左スティック移動 · 画面ドラッグ視点回転 · タップ攻撃 / PC: WASD · Shift · Space · 1–4 スキル'}
       </div>
     </div>
   );

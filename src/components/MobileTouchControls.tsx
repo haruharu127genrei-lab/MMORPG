@@ -1,4 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
+import {
+  DEFAULT_MOBILE_CONTROL_SETTINGS,
+  MobileControlSettings,
+} from '../game/controlSettings';
 
 export interface MobileQuickSkill {
   key: string;
@@ -23,6 +27,7 @@ interface MobileTouchControlsProps {
   dodgeCooldown?: number;
   targetLocked?: boolean;
   unifiedMode?: boolean;
+  settings?: MobileControlSettings;
   skills?: MobileQuickSkill[];
   contextAction?: MobileContextAction | null;
   onNormalAttack?: () => void;
@@ -34,14 +39,13 @@ interface MobileTouchControlsProps {
   onResetCamera: () => void;
 }
 
-const DEADZONE = 0.12;
-
 export const MobileTouchControls: React.FC<MobileTouchControlsProps> = ({
   visible,
   dashActive,
   dodgeCooldown = 0,
   targetLocked = false,
   unifiedMode = false,
+  settings = DEFAULT_MOBILE_CONTROL_SETTINGS,
   skills,
   contextAction,
   onNormalAttack,
@@ -57,7 +61,31 @@ export const MobileTouchControls: React.FC<MobileTouchControlsProps> = ({
   const [knobOffset, setKnobOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [isDragging, setIsDragging] = useState(false);
 
-  const maxRadius = unifiedMode ? 32 : 38;
+  const joyScale = settings.joystickScale;
+  const actionScale = settings.actionButtonScale;
+  const skillScale = settings.skillButtonScale;
+  const deadzone = settings.joystickDeadzone;
+  const isLeftHanded = settings.handedness === 'left';
+
+  const padSizePx = Math.round((unifiedMode ? 96 : 112) * joyScale);
+  const knobSizePx = Math.round((unifiedMode ? 44 : 48) * joyScale);
+  const maxRadius = Math.max(18, Math.round((unifiedMode ? 32 : 38) * joyScale));
+
+  // Action button dynamic sizing
+  const subBtnW = Math.round(44 * actionScale);
+  const subBtnH = Math.round(40 * actionScale);
+  const lockBtnSize = Math.round(46 * actionScale);
+  const dodgeBtnW = Math.round((unifiedMode ? 54 : 66) * actionScale);
+  const dodgeBtnH = Math.round((unifiedMode ? 48 : 54) * actionScale);
+  const jumpBtnW = Math.round((unifiedMode ? 52 : 68) * actionScale);
+  const jumpBtnH = Math.round((unifiedMode ? 48 : 54) * actionScale);
+  const attackBtnW = Math.round(70 * actionScale);
+  const attackBtnH = Math.round(60 * actionScale);
+  const skillBtnW = Math.round(54 * skillScale);
+  const skillBtnH = Math.round(44 * skillScale);
+
+  const actionFontPx = Math.max(9, Math.round(11 * Math.min(1.25, Math.max(0.82, actionScale))));
+  const skillFontPx = Math.max(9, Math.round(10 * Math.min(1.25, Math.max(0.82, skillScale))));
 
   const resetJoystick = () => {
     activePointerIdRef.current = null;
@@ -101,10 +129,10 @@ export const MobileTouchControls: React.FC<MobileTouchControlsProps> = ({
     setKnobOffset({ x: offsetX, y: offsetY });
 
     const normMag = clampedDist / maxRadius;
-    if (normMag < DEADZONE) {
+    if (normMag < deadzone) {
       onMoveInput(0, 0);
     } else {
-      const scaled = (normMag - DEADZONE) / (1 - DEADZONE);
+      const scaled = (normMag - deadzone) / (1 - deadzone);
       onMoveInput(
         (dist > 0 ? Math.cos(angle) : 0) * scaled,
         (dist > 0 ? Math.sin(angle) : 0) * scaled
@@ -124,15 +152,31 @@ export const MobileTouchControls: React.FC<MobileTouchControlsProps> = ({
   return (
     <div
       data-testid="mobile-touch-controls"
-      className="w-full flex items-end justify-between px-1.5 sm:px-3 pb-1 pointer-events-none select-none gap-2"
+      style={{
+        opacity: settings.opacity,
+        paddingLeft: `${settings.sideInsetPx}px`,
+        paddingRight: `${settings.sideInsetPx}px`,
+        paddingBottom: `${settings.bottomOffsetPx}px`,
+      }}
+      className={`w-full flex items-end justify-between pointer-events-none select-none gap-2 ${
+        isLeftHanded ? 'flex-row-reverse' : 'flex-row'
+      }`}
     >
-      {/* Left Thumb Zone: Virtual Analog Movement Pad + Sprint Toggle */}
-      <div className="flex items-end gap-1.5 pointer-events-none">
+      {/* Movement Thumb Zone: Virtual Analog Movement Pad + Sprint/Camera Sub-buttons */}
+      <div
+        className={`flex items-end gap-1.5 pointer-events-none ${
+          isLeftHanded ? 'flex-row-reverse' : 'flex-row'
+        }`}
+      >
         <div
           ref={padRef}
           role="application"
           aria-label="移動用バーチャルスティック"
           data-testid="mobile-virtual-joystick"
+          style={{
+            width: `${padSizePx}px`,
+            height: `${padSizePx}px`,
+          }}
           onPointerDown={(e) => {
             e.preventDefault();
             e.stopPropagation();
@@ -161,9 +205,7 @@ export const MobileTouchControls: React.FC<MobileTouchControlsProps> = ({
             if (activePointerIdRef.current !== e.pointerId) return;
             resetJoystick();
           }}
-          className={`pointer-events-auto touch-none relative rounded-full border-2 flex items-center justify-center shadow-xl transition-colors ${
-            unifiedMode ? 'w-24 h-24' : 'w-28 h-28'
-          } ${
+          className={`pointer-events-auto touch-none relative rounded-full border-2 flex items-center justify-center shadow-xl transition-colors shrink-0 ${
             isDragging
               ? 'bg-slate-900/85 border-amber-400/90'
               : 'bg-slate-950/70 border-slate-400/55'
@@ -184,64 +226,85 @@ export const MobileTouchControls: React.FC<MobileTouchControlsProps> = ({
 
           <div
             style={{
+              width: `${knobSizePx}px`,
+              height: `${knobSizePx}px`,
               transform: `translate3d(${knobOffset.x}px, ${knobOffset.y}px, 0)`,
             }}
             className={`rounded-full border-2 shadow-lg flex items-center justify-center pointer-events-none transition-colors ${
-              unifiedMode ? 'w-11 h-11' : 'w-12 h-12'
-            } ${
               isDragging
                 ? 'bg-amber-400 border-amber-100 text-slate-950'
                 : 'bg-slate-800/95 border-slate-300/70 text-slate-100'
             }`}
           >
-            <span className="text-[10px] font-extrabold tracking-tight">移動</span>
+            <span
+              style={{ fontSize: `${Math.max(9, Math.round(10 * Math.min(1.25, joyScale)))}px` }}
+              className="font-extrabold tracking-tight"
+            >
+              移動
+            </span>
           </div>
         </div>
 
-        {unifiedMode && (
+        {unifiedMode && (settings.showDashButton || settings.showCameraResetButton) && (
           <div className="pointer-events-auto flex flex-col gap-1 touch-none">
-            <button
-              type="button"
-              tabIndex={-1}
-              data-testid="mobile-dash-btn"
-              aria-pressed={dashActive}
-              onPointerDown={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                e.currentTarget.blur();
-                onToggleDash();
-              }}
-              className={`min-w-[44px] min-h-[40px] px-2 rounded-xl border text-[10px] font-extrabold shadow-lg cursor-pointer active:scale-95 whitespace-nowrap ${
-                dashActive
-                  ? 'bg-amber-400 border-amber-100 text-slate-950'
-                  : 'bg-slate-950/85 border-slate-500/70 text-slate-200'
-              }`}
-            >
-              💨{dashActive ? 'ON' : '走'}
-            </button>
-            <button
-              type="button"
-              tabIndex={-1}
-              data-testid="mobile-camera-reset-btn"
-              onPointerDown={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                e.currentTarget.blur();
-                onResetCamera();
-              }}
-              className="min-w-[44px] min-h-[40px] px-2 rounded-xl bg-slate-950/85 border border-slate-500/70 text-slate-100 text-[10px] font-bold shadow-lg cursor-pointer active:scale-95 whitespace-nowrap"
-            >
-              📷視点
-            </button>
+            {settings.showDashButton && (
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="mobile-dash-btn"
+                aria-pressed={dashActive}
+                style={{
+                  minWidth: `${subBtnW}px`,
+                  minHeight: `${subBtnH}px`,
+                  fontSize: `${Math.max(9, actionFontPx - 1)}px`,
+                }}
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  e.currentTarget.blur();
+                  onToggleDash();
+                }}
+                className={`px-2 rounded-xl border font-extrabold shadow-lg cursor-pointer active:scale-95 whitespace-nowrap ${
+                  dashActive
+                    ? 'bg-amber-400 border-amber-100 text-slate-950'
+                    : 'bg-slate-950/85 border-slate-500/70 text-slate-200'
+                }`}
+              >
+                💨{dashActive ? 'ON' : '走'}
+              </button>
+            )}
+            {settings.showCameraResetButton && (
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="mobile-camera-reset-btn"
+                style={{
+                  minWidth: `${subBtnW}px`,
+                  minHeight: `${subBtnH}px`,
+                  fontSize: `${Math.max(9, actionFontPx - 1)}px`,
+                }}
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  e.currentTarget.blur();
+                  onResetCamera();
+                }}
+                className="px-2 rounded-xl bg-slate-950/85 border border-slate-500/70 text-slate-100 font-bold shadow-lg cursor-pointer active:scale-95 whitespace-nowrap"
+              >
+                📷視点
+              </button>
+            )}
           </div>
         )}
       </div>
 
-      {/* Right Thumb Zone: Unified Mobile Combat Cluster OR Standard Action Pad */}
+      {/* Action Thumb Zone: Unified Mobile Combat Cluster OR Standard Action Pad */}
       {unifiedMode ? (
         <div
           data-testid="mobile-action-pad"
-          className="pointer-events-auto flex flex-col items-end gap-1.5 touch-none max-w-[66vw]"
+          className={`pointer-events-auto flex flex-col gap-1.5 touch-none max-w-[68vw] ${
+            isLeftHanded ? 'items-start' : 'items-end'
+          }`}
         >
           {/* Context-sensitive Interact CTA (NPC / Chest / Villager / Treasure / Arena) */}
           {contextAction && (
@@ -262,7 +325,7 @@ export const MobileTouchControls: React.FC<MobileTouchControlsProps> = ({
           )}
 
           {/* Compact 4-Skill Chips directly above thumb */}
-          {skills && skills.length > 0 && (
+          {settings.showSkillButtons && skills && skills.length > 0 && (
             <div className="flex items-center gap-1 overflow-x-auto no-scrollbar max-w-full">
               {skills.map((sk) => {
                 const onCd = sk.cooldownRemaining > 0.05;
@@ -272,13 +335,17 @@ export const MobileTouchControls: React.FC<MobileTouchControlsProps> = ({
                     type="button"
                     tabIndex={-1}
                     data-testid={`mobile-skill-btn-${sk.key}`}
+                    style={{
+                      minWidth: `${skillBtnW}px`,
+                      minHeight: `${skillBtnH}px`,
+                    }}
                     onPointerDown={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
                       e.currentTarget.blur();
                       sk.onTrigger();
                     }}
-                    className={`relative min-w-[52px] min-h-[44px] px-1.5 py-1 rounded-xl border flex flex-col items-center justify-center shadow-lg cursor-pointer active:scale-95 overflow-hidden whitespace-nowrap shrink-0 ${
+                    className={`relative px-1.5 py-1 rounded-xl border flex flex-col items-center justify-center shadow-lg cursor-pointer active:scale-95 overflow-hidden whitespace-nowrap shrink-0 ${
                       onCd
                         ? 'bg-slate-950/90 border-slate-700 text-slate-400'
                         : sk.enoughMp
@@ -289,16 +356,26 @@ export const MobileTouchControls: React.FC<MobileTouchControlsProps> = ({
                     }`}
                   >
                     {onCd ? (
-                      <span className="text-[11px] font-mono-num font-extrabold text-amber-300">
+                      <span
+                        style={{ fontSize: `${skillFontPx + 1}px` }}
+                        className="font-mono-num font-extrabold text-amber-300"
+                      >
                         {sk.cooldownRemaining.toFixed(1)}s
                       </span>
                     ) : (
                       <>
-                        <span className="text-[10px] font-extrabold leading-tight max-w-[58px] truncate">
+                        <span
+                          style={{
+                            fontSize: `${skillFontPx}px`,
+                            maxWidth: `${Math.round(58 * skillScale)}px`,
+                          }}
+                          className="font-extrabold leading-tight truncate"
+                        >
                           {sk.name}
                         </span>
                         <span
-                          className={`text-[9px] font-mono-num font-bold leading-none mt-0.5 ${
+                          style={{ fontSize: `${Math.max(8, skillFontPx - 1)}px` }}
+                          className={`font-mono-num font-bold leading-none mt-0.5 ${
                             sk.enoughMp ? 'text-sky-300' : 'text-red-400'
                           }`}
                         >
@@ -313,19 +390,28 @@ export const MobileTouchControls: React.FC<MobileTouchControlsProps> = ({
           )}
 
           {/* Primary Action Row: Lock-On + Dodge + Jump + Big Attack Button */}
-          <div className="flex items-end gap-1.5">
-            {onCycleTargetLock && (
+          <div
+            className={`flex items-end gap-1.5 ${
+              isLeftHanded ? 'flex-row-reverse' : 'flex-row'
+            }`}
+          >
+            {settings.showLockOnButton && onCycleTargetLock && (
               <button
                 type="button"
                 tabIndex={-1}
                 data-testid="mobile-lockon-btn"
+                style={{
+                  minWidth: `${lockBtnSize}px`,
+                  minHeight: `${lockBtnSize}px`,
+                  fontSize: `${actionFontPx}px`,
+                }}
                 onPointerDown={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
                   e.currentTarget.blur();
                   onCycleTargetLock();
                 }}
-                className={`min-w-[46px] min-h-[46px] px-2 rounded-xl border text-[11px] font-extrabold shadow-lg cursor-pointer active:scale-95 whitespace-nowrap ${
+                className={`px-2 rounded-xl border font-extrabold shadow-lg cursor-pointer active:scale-95 whitespace-nowrap ${
                   targetLocked
                     ? 'bg-cyan-400 border-cyan-100 text-slate-950'
                     : 'bg-slate-950/85 border-slate-500/70 text-slate-100'
@@ -340,13 +426,18 @@ export const MobileTouchControls: React.FC<MobileTouchControlsProps> = ({
                 tabIndex={-1}
                 data-testid="mobile-dodge-btn"
                 disabled={dodgeCooldown > 0}
+                style={{
+                  minWidth: `${dodgeBtnW}px`,
+                  minHeight: `${dodgeBtnH}px`,
+                  fontSize: `${actionFontPx}px`,
+                }}
                 onPointerDown={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
                   e.currentTarget.blur();
                   onDodge();
                 }}
-                className={`min-w-[54px] min-h-[48px] px-2.5 rounded-2xl border-2 font-extrabold text-[11px] shadow-xl cursor-pointer active:scale-95 whitespace-nowrap font-mono-num ${
+                className={`px-2.5 rounded-2xl border-2 font-extrabold shadow-xl cursor-pointer active:scale-95 whitespace-nowrap font-mono-num ${
                   dodgeCooldown > 0
                     ? 'bg-slate-900/90 border-slate-600 text-slate-400'
                     : 'bg-cyan-500/95 border-cyan-200 text-slate-950'
@@ -359,13 +450,18 @@ export const MobileTouchControls: React.FC<MobileTouchControlsProps> = ({
               type="button"
               tabIndex={-1}
               data-testid="mobile-jump-btn"
+              style={{
+                minWidth: `${jumpBtnW}px`,
+                minHeight: `${jumpBtnH}px`,
+                fontSize: `${actionFontPx}px`,
+              }}
               onPointerDown={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
                 e.currentTarget.blur();
                 onJump();
               }}
-              className="min-w-[52px] min-h-[48px] px-2.5 rounded-2xl bg-sky-500/95 border-2 border-sky-200/80 text-slate-950 font-extrabold text-[11px] shadow-xl cursor-pointer active:scale-95 whitespace-nowrap"
+              className="px-2.5 rounded-2xl bg-sky-500/95 border-2 border-sky-200/80 text-slate-950 font-extrabold shadow-xl cursor-pointer active:scale-95 whitespace-nowrap"
             >
               🦘跳
             </button>
@@ -374,16 +470,30 @@ export const MobileTouchControls: React.FC<MobileTouchControlsProps> = ({
                 type="button"
                 tabIndex={-1}
                 data-testid="mobile-attack-btn"
+                style={{
+                  minWidth: `${attackBtnW}px`,
+                  minHeight: `${attackBtnH}px`,
+                }}
                 onPointerDown={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
                   e.currentTarget.blur();
                   onNormalAttack();
                 }}
-                className="min-w-[70px] min-h-[60px] px-3.5 rounded-2xl bg-emerald-400 border-2 border-emerald-100 text-slate-950 font-extrabold text-sm shadow-2xl cursor-pointer active:scale-95 whitespace-nowrap flex flex-col items-center justify-center"
+                className="px-3.5 rounded-2xl bg-emerald-400 border-2 border-emerald-100 text-slate-950 font-extrabold text-sm shadow-2xl cursor-pointer active:scale-95 whitespace-nowrap flex flex-col items-center justify-center"
               >
-                <span className="leading-none">⚔️</span>
-                <span className="text-[11px] font-black mt-0.5 leading-none">攻撃</span>
+                <span
+                  style={{ fontSize: `${Math.round(14 * Math.min(1.3, actionScale))}px` }}
+                  className="leading-none"
+                >
+                  ⚔️
+                </span>
+                <span
+                  style={{ fontSize: `${actionFontPx}px` }}
+                  className="font-black mt-0.5 leading-none"
+                >
+                  攻撃
+                </span>
               </button>
             )}
           </div>
@@ -391,19 +501,26 @@ export const MobileTouchControls: React.FC<MobileTouchControlsProps> = ({
       ) : (
         <div
           data-testid="mobile-action-pad"
-          className="pointer-events-auto flex flex-col items-end gap-2 touch-none"
+          className={`pointer-events-auto flex flex-col gap-2 touch-none ${
+            isLeftHanded ? 'items-start' : 'items-end'
+          }`}
         >
           <div className="flex items-center gap-1.5">
-            {onCycleTargetLock && (
+            {settings.showLockOnButton && onCycleTargetLock && (
               <button
                 type="button"
                 tabIndex={-1}
                 data-testid="mobile-lockon-btn"
+                style={{
+                  minWidth: `${lockBtnSize}px`,
+                  minHeight: `${Math.round(44 * actionScale)}px`,
+                  fontSize: `${actionFontPx}px`,
+                }}
                 onClick={(e) => {
                   e.currentTarget.blur();
                   onCycleTargetLock();
                 }}
-                className={`min-w-[46px] min-h-[44px] px-2.5 py-1.5 rounded-xl border text-[11px] font-bold shadow-lg cursor-pointer active:scale-95 whitespace-nowrap ${
+                className={`px-2.5 py-1.5 rounded-xl border font-bold shadow-lg cursor-pointer active:scale-95 whitespace-nowrap ${
                   targetLocked
                     ? 'bg-cyan-500/90 border-cyan-200 text-slate-950'
                     : 'bg-slate-950/85 border-slate-500/70 text-slate-100'
@@ -412,51 +529,74 @@ export const MobileTouchControls: React.FC<MobileTouchControlsProps> = ({
                 🎯 {targetLocked ? 'ロック中' : 'ロック'}
               </button>
             )}
-            <button
-              type="button"
-              tabIndex={-1}
-              data-testid="mobile-camera-reset-btn"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onResetCamera();
-              }}
-              className="min-w-[46px] min-h-[44px] px-2.5 py-1.5 rounded-xl bg-slate-950/85 hover:bg-slate-800 active:scale-95 border border-slate-500/70 text-slate-100 text-[11px] font-bold shadow-lg cursor-pointer whitespace-nowrap"
-            >
-              📷 視点
-            </button>
-            <button
-              type="button"
-              tabIndex={-1}
-              data-testid="mobile-dash-btn"
-              aria-pressed={dashActive}
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onToggleDash();
-              }}
-              className={`min-w-[54px] min-h-[44px] px-2.5 py-1.5 rounded-xl border text-[11px] font-extrabold shadow-lg cursor-pointer active:scale-95 whitespace-nowrap transition ${
-                dashActive
-                  ? 'bg-amber-500/90 border-amber-200 text-slate-950'
-                  : 'bg-slate-950/85 border-slate-500/70 text-slate-200'
-              }`}
-            >
-              💨 {dashActive ? '疾走ON' : '疾走'}
-            </button>
+            {settings.showCameraResetButton && (
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="mobile-camera-reset-btn"
+                style={{
+                  minWidth: `${lockBtnSize}px`,
+                  minHeight: `${Math.round(44 * actionScale)}px`,
+                  fontSize: `${actionFontPx}px`,
+                }}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onResetCamera();
+                }}
+                className="px-2.5 py-1.5 rounded-xl bg-slate-950/85 hover:bg-slate-800 active:scale-95 border border-slate-500/70 text-slate-100 font-bold shadow-lg cursor-pointer whitespace-nowrap"
+              >
+                📷 視点
+              </button>
+            )}
+            {settings.showDashButton && (
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="mobile-dash-btn"
+                aria-pressed={dashActive}
+                style={{
+                  minWidth: `${Math.round(54 * actionScale)}px`,
+                  minHeight: `${Math.round(44 * actionScale)}px`,
+                  fontSize: `${actionFontPx}px`,
+                }}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onToggleDash();
+                }}
+                className={`px-2.5 py-1.5 rounded-xl border font-extrabold shadow-lg cursor-pointer active:scale-95 whitespace-nowrap transition ${
+                  dashActive
+                    ? 'bg-amber-500/90 border-amber-200 text-slate-950'
+                    : 'bg-slate-950/85 border-slate-500/70 text-slate-200'
+                }`}
+              >
+                💨 {dashActive ? '疾走ON' : '疾走'}
+              </button>
+            )}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div
+            className={`flex items-center gap-2 ${
+              isLeftHanded ? 'flex-row-reverse' : 'flex-row'
+            }`}
+          >
             {onDodge && (
               <button
                 type="button"
                 tabIndex={-1}
                 data-testid="mobile-dodge-btn"
                 disabled={dodgeCooldown > 0}
+                style={{
+                  minWidth: `${dodgeBtnW}px`,
+                  minHeight: `${dodgeBtnH}px`,
+                  fontSize: `${actionFontPx + 1}px`,
+                }}
                 onPointerDown={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
                   e.currentTarget.blur();
                   onDodge();
                 }}
-                className={`min-w-[66px] min-h-[54px] px-3.5 py-2 rounded-2xl border-2 font-extrabold text-xs shadow-xl cursor-pointer active:scale-95 whitespace-nowrap font-mono-num ${
+                className={`px-3.5 py-2 rounded-2xl border-2 font-extrabold shadow-xl cursor-pointer active:scale-95 whitespace-nowrap font-mono-num ${
                   dodgeCooldown > 0
                     ? 'bg-slate-900/85 border-slate-600 text-slate-400'
                     : 'bg-emerald-500/90 hover:bg-emerald-400 border-emerald-200 text-slate-950'
@@ -469,13 +609,18 @@ export const MobileTouchControls: React.FC<MobileTouchControlsProps> = ({
               type="button"
               tabIndex={-1}
               data-testid="mobile-jump-btn"
+              style={{
+                minWidth: `${jumpBtnW}px`,
+                minHeight: `${jumpBtnH}px`,
+                fontSize: `${actionFontPx + 1}px`,
+              }}
               onPointerDown={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
                 e.currentTarget.blur();
                 onJump();
               }}
-              className="min-w-[68px] min-h-[54px] px-4 py-2 rounded-2xl bg-sky-500/90 hover:bg-sky-400 active:scale-95 border-2 border-sky-200/80 text-slate-950 font-extrabold text-xs shadow-xl cursor-pointer whitespace-nowrap"
+              className="px-4 py-2 rounded-2xl bg-sky-500/90 hover:bg-sky-400 active:scale-95 border-2 border-sky-200/80 text-slate-950 font-extrabold shadow-xl cursor-pointer whitespace-nowrap"
             >
               🦘 ジャンプ
             </button>

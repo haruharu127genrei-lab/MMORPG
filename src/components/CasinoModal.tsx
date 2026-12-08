@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   PlayerState,
   CASINO_COIN_BUY_RATE,
@@ -11,6 +11,15 @@ import {
   getEquipmentRarityInfo,
   getEquipmentRarityFrameClass,
 } from '../game/rules';
+import {
+  CASINO_KAROPAY_COINS_PER_DOLLAR,
+  CASINO_KAROPAY_MAX_COINS,
+  CASINO_KAROPAY_MIN_COINS,
+  CasinoCashoutRequest,
+  calculateKaroPayCashoutDollars,
+} from '../game/billing';
+
+const CASHOUT_IDS_STORAGE_KEY = 'aetheria_casino_cashout_ids_v1';
 
 interface CasinoModalProps {
   player: PlayerState;
@@ -47,6 +56,9 @@ interface CasinoModalProps {
     outcomeLabel: string;
   };
   onRedeemPrize: (prizeId: string) => void;
+  onDeductCoinsForKaroPay?: (coinAmount: number, cashoutId: string, karopayDollars: number) => void;
+  onClaimCashoutRefund?: (cashoutId: string, coinAmount: number) => void;
+  cashoutEnabled?: boolean;
 }
 
 const CARD_LABEL = (n: number): string => {
@@ -66,9 +78,71 @@ export const CasinoModal: React.FC<CasinoModalProps> = ({
   onPlayHighLow,
   onPlayRoulette,
   onRedeemPrize,
+  onDeductCoinsForKaroPay,
+  onClaimCashoutRefund,
+  cashoutEnabled = true,
 }) => {
-  const [tab, setTab] = useState<'slot' | 'highlow' | 'roulette' | 'exchange'>('slot');
+  const [tab, setTab] = useState<'slot' | 'highlow' | 'roulette' | 'exchange' | 'karopay'>('slot');
   const [betCoins, setBetCoins] = useState<number>(50);
+
+  // KaroPay Cashout state
+  const [karopayRecipient, setKaropayRecipient] = useState<string>('');
+  const [cashoutCoins, setCashoutCoins] = useState<number>(500);
+  const [cashoutBusy, setCashoutBusy] = useState<boolean>(false);
+  const [cashoutFeedback, setCashoutFeedback] = useState<{
+    type: 'success' | 'error' | 'info';
+    text: string;
+  } | null>(null);
+  const [cashoutHistory, setCashoutHistory] = useState<CasinoCashoutRequest[]>([]);
+
+  const loadStoredCashoutIds = useCallback((): string[] => {
+    try {
+      const raw = localStorage.getItem(CASHOUT_IDS_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? parsed.filter((s): s is string => typeof s === 'string' && /^cso_[a-zA-Z0-9_-]{8,32}$/.test(s)).slice(0, 25)
+        : [];
+    } catch {
+      return [];
+    }
+  }, []);
+
+  const rememberCashoutId = useCallback(
+    (id: string) => {
+      try {
+        const prev = loadStoredCashoutIds();
+        const next = [id, ...prev.filter((x) => x !== id)].slice(0, 25);
+        localStorage.setItem(CASHOUT_IDS_STORAGE_KEY, JSON.stringify(next));
+      } catch {}
+    },
+    [loadStoredCashoutIds]
+  );
+
+  const fetchCashoutHistory = useCallback(async () => {
+    try {
+      const ids = loadStoredCashoutIds();
+      if (ids.length === 0) {
+        setCashoutHistory([]);
+        return;
+      }
+      const res = await fetch(
+        `/api/casino/cashout?cashoutIds=${encodeURIComponent(ids.join(','))}`,
+        { cache: 'no-store' }
+      );
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data?.requests)) {
+        setCashoutHistory(data.requests);
+      }
+    } catch {}
+  }, [loadStoredCashoutIds]);
+
+  useEffect(() => {
+    if (tab === 'karopay') {
+      void fetchCashoutHistory();
+    }
+  }, [tab, fetchCashoutHistory]);
 
   // Slot state
   const [slotReels, setSlotReels] = useState<
@@ -225,13 +299,14 @@ export const CasinoModal: React.FC<CasinoModalProps> = ({
       </div>
 
       {/* Tabs */}
-      <div className="grid grid-cols-4 gap-1.5 mb-3 shrink-0">
+      <div className="grid grid-cols-5 gap-1.5 mb-3 shrink-0">
         {(
           [
             { id: 'slot', label: '🎰 スロット' },
             { id: 'highlow', label: '🃏 ハイ&ロー' },
             { id: 'roulette', label: '🎡 ルーレット' },
             { id: 'exchange', label: '🪙 交換/景品' },
+            { id: 'karopay', label: '💳 KaroPay換金' },
           ] as const
         ).map((t) => (
           <button
@@ -239,7 +314,7 @@ export const CasinoModal: React.FC<CasinoModalProps> = ({
             type="button"
             data-testid={`casino-tab-${t.id}`}
             onClick={() => setTab(t.id)}
-            className={`min-h-[40px] py-1.5 px-2 rounded-xl border text-xs font-bold cursor-pointer transition whitespace-nowrap ${
+            className={`min-h-[40px] py-1.5 px-1.5 rounded-xl border text-[11px] sm:text-xs font-bold cursor-pointer transition whitespace-nowrap ${
               tab === t.id
                 ? 'bg-amber-500 text-slate-950 border-amber-300 shadow'
                 : 'bg-slate-900 text-slate-300 hover:bg-slate-800 border-slate-800'
@@ -300,7 +375,7 @@ export const CasinoModal: React.FC<CasinoModalProps> = ({
       )}
 
       {/* Shared Bet Selector for Games */}
-      {tab !== 'exchange' && (
+      {tab !== 'exchange' && tab !== 'karopay' && (
         <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900/90 border border-slate-800 rounded-xl px-3 py-2 mb-3 shrink-0">
           <span className="text-xs font-bold text-slate-300">ベット枚数:</span>
           <div className="flex items-center gap-1.5 font-mono-num tabular-nums">
@@ -700,6 +775,258 @@ export const CasinoModal: React.FC<CasinoModalProps> = ({
             </div>
           </div>
         )}
+
+        {tab === 'karopay' && (() => {
+          const previewDollars = calculateKaroPayCashoutDollars(cashoutCoins);
+          const refundedSet = new Set(player.refundedCashoutIds || []);
+
+          const handleSubmitKaroPayCashout = async (e: React.FormEvent) => {
+            e.preventDefault();
+            setCashoutFeedback(null);
+            if (!cashoutEnabled) {
+              setCashoutFeedback({
+                type: 'error',
+                text: '現在、運営設定によりKaroPay換金受付は一時停止中です。',
+              });
+              return;
+            }
+            if (coins < cashoutCoins) {
+              setCashoutFeedback({
+                type: 'error',
+                text: `カジノコインが不足しています（所持 ${coins.toLocaleString()} 枚 / 必要 ${cashoutCoins.toLocaleString()} 枚）。`,
+              });
+              return;
+            }
+            setCashoutBusy(true);
+            try {
+              const res = await fetch('/api/casino/cashout', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  coinAmount: cashoutCoins,
+                  karopayRecipient,
+                  playerName: player.name || '冒険者',
+                }),
+              });
+              const data = await res.json().catch(() => null);
+              if (!res.ok || !data?.ok || !data?.request) {
+                setCashoutFeedback({
+                  type: 'error',
+                  text: data?.error || 'KaroPay換金申請に失敗しました。',
+                });
+                return;
+              }
+              const reqRec = data.request as CasinoCashoutRequest;
+              rememberCashoutId(reqRec.cashoutId);
+              onDeductCoinsForKaroPay?.(reqRec.coinAmount, reqRec.cashoutId, reqRec.karopayDollars);
+              setCashoutHistory((prev) => [reqRec, ...prev.filter((x) => x.cashoutId !== reqRec.cashoutId)]);
+              setCashoutFeedback({
+                type: 'success',
+                text: `✅ ${reqRec.coinAmount.toLocaleString()} コイン → KaroPay $${reqRec.karopayDollars}（受取先: ${reqRec.karopayRecipient}）の換金申請を受け付けました！送金完了までしばらくお待ちください。`,
+              });
+            } catch {
+              setCashoutFeedback({
+                type: 'error',
+                text: '通信エラーが発生しました。時間をおいて再試行してください。',
+              });
+            } finally {
+              setCashoutBusy(false);
+            }
+          };
+
+          return (
+            <div className="space-y-3">
+              <div className="bg-slate-900 border border-emerald-500/45 rounded-xl p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-sm font-extrabold text-emerald-300">
+                      💳 カジノコイン → KaroPay所持金へ換金
+                    </div>
+                    <p className="text-[11px] text-slate-300 mt-0.5">
+                      レート: {CASINO_KAROPAY_COINS_PER_DOLLAR} コイン = $1 (KaroPay) ・ 最低{' '}
+                      {CASINO_KAROPAY_MIN_COINS.toLocaleString()} 枚〜上限{' '}
+                      {CASINO_KAROPAY_MAX_COINS.toLocaleString()} 枚
+                    </p>
+                  </div>
+                  <div className="text-right text-xs font-mono-num tabular-nums">
+                    <div className="text-slate-400">所持コイン</div>
+                    <div className="font-extrabold text-amber-300">
+                      {coins.toLocaleString()} 枚 (最大 ${calculateKaroPayCashoutDollars(coins)})
+                    </div>
+                  </div>
+                </div>
+
+                {!cashoutEnabled && (
+                  <div className="rounded-lg border border-amber-500/50 bg-amber-950/50 px-3 py-2 text-xs text-amber-200 font-bold">
+                    ⚠️ 現在、KaroPay換金受付は運営により一時停止されています。
+                  </div>
+                )}
+
+                <form onSubmit={handleSubmitKaroPayCashout} className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-200 mb-1">
+                      KaroPay 受取アカウント名 / ID（半角英数字・_ . - @）
+                    </label>
+                    <input
+                      type="text"
+                      value={karopayRecipient}
+                      onChange={(e) => setKaropayRecipient(e.target.value)}
+                      placeholder="例: YourKaroEarthName"
+                      maxLength={48}
+                      className="w-full min-h-[42px] px-3 rounded-lg border border-slate-700 bg-slate-950 text-sm text-white"
+                      required
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <label className="font-bold text-slate-200">
+                        換金するカジノコイン枚数（100枚単位）
+                      </label>
+                      <span className="font-extrabold text-emerald-300 tabular-nums">
+                        受取予定額: ${previewDollars.toLocaleString()} (KaroPay)
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {[500, 1000, 2500, 5000, 10000].map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setCashoutCoins(preset)}
+                          className={`min-h-[36px] px-2.5 rounded-lg border text-xs font-bold tabular-nums ${
+                            cashoutCoins === preset
+                              ? 'bg-emerald-500 text-slate-950 border-emerald-300'
+                              : 'bg-slate-950 text-slate-300 border-slate-700 hover:bg-slate-800'
+                          }`}
+                        >
+                          {preset.toLocaleString()}枚 (${preset / CASINO_KAROPAY_COINS_PER_DOLLAR})
+                        </button>
+                      ))}
+                    </div>
+                    <input
+                      type="number"
+                      min={CASINO_KAROPAY_MIN_COINS}
+                      max={CASINO_KAROPAY_MAX_COINS}
+                      step={CASINO_KAROPAY_COINS_PER_DOLLAR}
+                      value={cashoutCoins}
+                      onChange={(e) =>
+                        setCashoutCoins(
+                          Math.max(
+                            CASINO_KAROPAY_MIN_COINS,
+                            Math.min(CASINO_KAROPAY_MAX_COINS, Number(e.target.value) || CASINO_KAROPAY_MIN_COINS)
+                          )
+                        )
+                      }
+                      className="w-full min-h-[42px] px-3 rounded-lg border border-slate-700 bg-slate-950 text-sm font-mono-num text-white"
+                    />
+                  </div>
+
+                  {cashoutFeedback && (
+                    <div
+                      className={`rounded-lg border px-3 py-2 text-xs font-bold ${
+                        cashoutFeedback.type === 'success'
+                          ? 'border-emerald-500/50 bg-emerald-950/50 text-emerald-200'
+                          : 'border-rose-500/50 bg-rose-950/50 text-rose-200'
+                      }`}
+                    >
+                      {cashoutFeedback.text}
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={cashoutBusy || !cashoutEnabled || coins < cashoutCoins}
+                    className="min-h-[46px] w-full rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 font-extrabold text-sm cursor-pointer"
+                  >
+                    {cashoutBusy
+                      ? '申請送信中...'
+                      : coins < cashoutCoins
+                      ? `コイン不足 (要 ${cashoutCoins.toLocaleString()} 枚)`
+                      : `💳 ${cashoutCoins.toLocaleString()}枚を KaroPay $${previewDollars.toLocaleString()} に換金申請する`}
+                  </button>
+                </form>
+              </div>
+
+              {/* Cashout History */}
+              <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-3 space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-bold text-slate-200">🧾 あなたのKaroPay換金履歴</span>
+                  <button
+                    type="button"
+                    onClick={() => void fetchCashoutHistory()}
+                    className="min-h-[32px] px-2.5 rounded-lg border border-slate-700 bg-slate-950 text-slate-300 font-bold"
+                  >
+                    更新
+                  </button>
+                </div>
+                {cashoutHistory.length === 0 ? (
+                  <div className="text-center text-xs text-slate-400 py-3">
+                    まだ換金申請履歴はありません。
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {cashoutHistory.map((item) => {
+                      const alreadyRefunded = refundedSet.has(item.cashoutId);
+                      return (
+                        <div
+                          key={item.cashoutId}
+                          className="rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                        >
+                          <div>
+                            <span className="font-extrabold text-emerald-300 tabular-nums">
+                              ${item.karopayDollars}
+                            </span>
+                            <span className="text-slate-400 ml-1.5">
+                              ({item.coinAmount.toLocaleString()}枚 → {item.karopayRecipient})
+                            </span>
+                            {item.transferId && (
+                              <span className="text-sky-300 ml-2 font-mono text-[11px]">
+                                ID: {item.transferId}
+                              </span>
+                            )}
+                            {item.adminNote && (
+                              <div className="text-[11px] text-slate-400 mt-0.5">
+                                メモ: {item.adminNote}
+                              </div>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`px-2 py-0.5 rounded text-[11px] font-bold ${
+                                item.status === 'paid'
+                                  ? 'bg-emerald-500/20 text-emerald-300'
+                                  : item.status === 'rejected'
+                                  ? 'bg-rose-500/20 text-rose-300'
+                                  : 'bg-amber-500/20 text-amber-300'
+                              }`}
+                            >
+                              {item.status === 'paid'
+                                ? '✅ 送金完了'
+                                : item.status === 'rejected'
+                                ? alreadyRefunded
+                                  ? '返還済'
+                                  : '却下'
+                                : '審査・送金待ち'}
+                            </span>
+                            {item.status === 'rejected' && !alreadyRefunded && onClaimCashoutRefund && (
+                              <button
+                                type="button"
+                                onClick={() => onClaimCashoutRefund(item.cashoutId, item.coinAmount)}
+                                className="min-h-[32px] px-2.5 rounded-lg bg-amber-500 text-slate-950 font-extrabold text-[11px]"
+                              >
+                                コイン返還受取
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
       </div>
     </div>
   );

@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { createHash, createHmac, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'crypto';
 import express from 'express';
 import fs from 'fs';
 import http from 'http';
@@ -7,6 +8,7 @@ import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
 import { createServer as createViteServer } from 'vite';
 import { requireAuth, AuthRequest } from './src/middleware/auth.ts';
+import { adminAuth } from './src/lib/firebase-admin.ts';
 import {
   getOrCreateUser,
   getUserSaveSlots,
@@ -19,6 +21,32 @@ import {
   getUserOwnedShops,
   upsertPlayerShop,
 } from './src/db/repository.ts';
+import {
+  CompactPeerBatchPacket,
+  CompactPeerMetaPatch,
+  CompactPeerMoveTuple,
+  WS_OPTIMIZATION_CONSTANTS,
+  decodeZoneCode,
+  encodeZoneCode,
+  quantizeCoord,
+  quantizeRotation,
+  shouldSendActionToRecipient,
+  shouldSendPeerMovementToRecipient,
+} from './src/game/wsProtocol.ts';
+import {
+  BILLING_CATALOG,
+  BillingOrderRecord,
+  CASINO_KAROPAY_COINS_PER_DOLLAR,
+  CASINO_KAROPAY_MAX_COINS,
+  CASINO_KAROPAY_MIN_COINS,
+  CasinoCashoutRequest,
+  KaroPayCheckoutSessionPayload,
+  getBillingProductById,
+  isSafeKaroPayCheckoutUrl,
+  resolveSafeKaroPayBaseUrl,
+  validateCasinoCashoutInput,
+  verifyKaroPaySessionAgainstOrder,
+} from './src/game/billing.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -66,10 +94,80 @@ function sanitizeZone(raw: unknown): 'overworld' | 'labyrinth' | 'infinite' {
 
 async function startServer() {
   const app = express();
+  app.disable('x-powered-by');
   app.use(express.json({ limit: '2mb' }));
 
+  // --- Security Hardening Middleware (iframe-safe headers + sliding-window rate limiter) ---
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), camera=()');
+    next();
+  });
+
+  const securityMetrics = {
+    rateLimitHits: 0,
+    failedAdminAuthAttempts: 0,
+    lastBlockedAt: null as string | null,
+  };
+  const rateBuckets = new Map<string, number[]>();
+
+  const getClientIp = (req: express.Request): string => {
+    const fwd = String(req.headers['x-forwarded-for'] || '')
+      .split(',')[0]
+      .trim();
+    return fwd || req.socket.remoteAddress || 'unknown';
+  };
+
+  const createRateLimiter = (
+    bucketName: string,
+    maxRequests: number,
+    windowMs: number
+  ): express.RequestHandler => {
+    return (req, res, next) => {
+      const now = Date.now();
+      const key = `${bucketName}:${getClientIp(req)}`;
+      const recent = (rateBuckets.get(key) || []).filter((ts) => now - ts < windowMs);
+      if (recent.length >= maxRequests) {
+        securityMetrics.rateLimitHits += 1;
+        securityMetrics.lastBlockedAt = new Date(now).toISOString();
+        const retryAfterSec = Math.max(1, Math.ceil((windowMs - (now - recent[0])) / 1000));
+        res.setHeader('Retry-After', String(retryAfterSec));
+        return res.status(429).json({
+          ok: false,
+          errorCode: 'RATE_LIMITED',
+          error: `リクエスト回数が上限に達しました。${retryAfterSec}秒後に再試行してください。`,
+        });
+      }
+      recent.push(now);
+      rateBuckets.set(key, recent);
+      if (rateBuckets.size > 2000) {
+        for (const [k, list] of rateBuckets.entries()) {
+          if (list.length === 0 || now - list[list.length - 1] > windowMs) {
+            rateBuckets.delete(k);
+          }
+        }
+      }
+      next();
+    };
+  };
+
+  const billingCreateLimiter = createRateLimiter('billing_create', 20, 10 * 60 * 1000);
+  const billingVerifyLimiter = createRateLimiter('billing_verify', 45, 5 * 60 * 1000);
+  const casinoCashoutLimiter = createRateLimiter('casino_cashout', 6, 60 * 60 * 1000);
+  const adminAuthLimiter = createRateLimiter('admin_auth', 12, 15 * 60 * 1000);
+
   const server = http.createServer(app);
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({
+    noServer: true,
+    maxPayload: WS_OPTIMIZATION_CONSTANTS.MAX_WS_PAYLOAD_BYTES,
+    perMessageDeflate: {
+      threshold: 256,
+      zlibDeflateOptions: { level: 3 },
+      clientNoContextTakeover: true,
+      serverNoContextTakeover: true,
+    },
+  });
 
   server.on('upgrade', (request, socket, head) => {
     const pathname = request.url ? request.url.split('?')[0] : '';
@@ -84,26 +182,174 @@ async function startServer() {
   const peerSockets = new Map<string, WebSocket>();
   const roomBossStates = new Map<string, RoomBossState>();
 
-  const getPeersInRoom = (roomId: string, excludePeerId?: string): PeerState[] => {
-    const list: PeerState[] = [];
+  // Dirty delta accumulators flushed at fixed 10 Hz tick to collapse N frames into 1 compact batch
+  const dirtyPeerMoves = new Map<string, Set<string>>();
+  const dirtyPeerMeta = new Map<string, Map<string, CompactPeerMetaPatch>>();
+  const pendingBossSyncs = new Map<
+    string,
+    {
+      peerId: string;
+      attackerName: string;
+      bossName: string;
+      damage: number;
+      hp: number;
+      maxHp: number;
+      isRaidBoss: boolean;
+    }
+  >();
+
+  const serializePeerForWire = (p: PeerState) => ({
+    id: p.id,
+    name: p.name,
+    level: p.level,
+    title: p.title,
+    job: p.job,
+    x: quantizeCoord(p.x),
+    y: quantizeCoord(p.y),
+    z: quantizeCoord(p.z),
+    rotation: quantizeRotation(p.rotation),
+    zone: p.zone,
+    labyrinthFloor: p.labyrinthFloor,
+    infiniteFloor: p.infiniteFloor,
+    hp: p.hp,
+    maxHp: p.maxHp,
+  });
+
+  const getPeersInRoom = (roomId: string, excludePeerId?: string) => {
+    const list: ReturnType<typeof serializePeerForWire>[] = [];
     peers.forEach((p) => {
       if (p.roomId === roomId && p.id !== excludePeerId) {
-        list.push(p);
+        list.push(serializePeerForWire(p));
       }
     });
     return list;
   };
 
+  const countPeersInRoom = (roomId: string): number => {
+    let count = 0;
+    peers.forEach((p) => {
+      if (p.roomId === roomId) count += 1;
+    });
+    return count;
+  };
+
   const broadcastToRoom = (roomId: string, payload: unknown, excludePeerId?: string) => {
-    const encoded = JSON.stringify(payload);
+    const recipients: WebSocket[] = [];
     peers.forEach((p) => {
       if (p.roomId !== roomId || p.id === excludePeerId) return;
       const client = peerSockets.get(p.id);
       if (client && client.readyState === WebSocket.OPEN) {
-        client.send(encoded);
+        recipients.push(client);
       }
     });
+    if (recipients.length === 0) return;
+    const encoded = JSON.stringify(payload);
+    for (let i = 0; i < recipients.length; i++) {
+      recipients[i].send(encoded);
+    }
   };
+
+  const queuePeerDirtyMove = (roomId: string, peerId: string) => {
+    let set = dirtyPeerMoves.get(roomId);
+    if (!set) {
+      set = new Set<string>();
+      dirtyPeerMoves.set(roomId, set);
+    }
+    set.add(peerId);
+  };
+
+  const queuePeerDirtyMeta = (roomId: string, peerId: string, patch: CompactPeerMetaPatch) => {
+    let roomMap = dirtyPeerMeta.get(roomId);
+    if (!roomMap) {
+      roomMap = new Map<string, CompactPeerMetaPatch>();
+      dirtyPeerMeta.set(roomId, roomMap);
+    }
+    const existing = roomMap.get(peerId);
+    roomMap.set(peerId, existing ? { ...existing, ...patch } : patch);
+  };
+
+  const clearPeerFromDirtyQueues = (roomId: string, peerId: string) => {
+    dirtyPeerMoves.get(roomId)?.delete(peerId);
+    dirtyPeerMeta.get(roomId)?.delete(peerId);
+  };
+
+  // Fixed-rate 10 Hz server tick: flush coalesced movement tuples & metadata patches with interest filtering
+  setInterval(() => {
+    if (dirtyPeerMoves.size === 0 && dirtyPeerMeta.size === 0) return;
+    const activeRooms = new Set<string>([...dirtyPeerMoves.keys(), ...dirtyPeerMeta.keys()]);
+
+    activeRooms.forEach((roomId) => {
+      const movedIds = dirtyPeerMoves.get(roomId);
+      const metaMap = dirtyPeerMeta.get(roomId);
+      dirtyPeerMoves.delete(roomId);
+      dirtyPeerMeta.delete(roomId);
+
+      const roomPeerList: PeerState[] = [];
+      peers.forEach((p) => {
+        if (p.roomId === roomId) roomPeerList.push(p);
+      });
+      if (roomPeerList.length <= 1) return;
+
+      for (let i = 0; i < roomPeerList.length; i++) {
+        const recipient = roomPeerList[i];
+        const sock = peerSockets.get(recipient.id);
+        if (!sock || sock.readyState !== WebSocket.OPEN) continue;
+
+        const moves: CompactPeerMoveTuple[] = [];
+        if (movedIds && movedIds.size > 0) {
+          movedIds.forEach((senderId) => {
+            if (senderId === recipient.id) return;
+            const sender = peers.get(senderId);
+            if (!sender || sender.roomId !== roomId) return;
+            if (!shouldSendPeerMovementToRecipient(sender, recipient)) return;
+            moves.push([
+              sender.id,
+              quantizeCoord(sender.x),
+              quantizeCoord(sender.y),
+              quantizeCoord(sender.z),
+              quantizeRotation(sender.rotation),
+            ]);
+          });
+        }
+
+        const updates: CompactPeerMetaPatch[] = [];
+        if (metaMap && metaMap.size > 0) {
+          metaMap.forEach((patch, senderId) => {
+            if (senderId === recipient.id) return;
+            updates.push(patch);
+          });
+        }
+
+        if (moves.length === 0 && updates.length === 0) continue;
+        const batch: CompactPeerBatchPacket = { t: 'b' };
+        if (moves.length > 0) batch.m = moves;
+        if (updates.length > 0) batch.u = updates;
+        sock.send(JSON.stringify(batch));
+      }
+    });
+  }, WS_OPTIMIZATION_CONSTANTS.SERVER_BROADCAST_TICK_MS);
+
+  // Coalesce bursty raid boss damage broadcasts per room
+  setInterval(() => {
+    if (pendingBossSyncs.size === 0) return;
+    pendingBossSyncs.forEach((pending, roomId) => {
+      pendingBossSyncs.delete(roomId);
+      broadcastToRoom(
+        roomId,
+        {
+          type: 'boss_sync',
+          peerId: pending.peerId,
+          attackerName: pending.attackerName,
+          bossName: pending.bossName,
+          damage: pending.damage,
+          hp: pending.hp,
+          maxHp: pending.maxHp,
+          isRaidBoss: pending.isRaidBoss,
+        },
+        pending.peerId
+      );
+    });
+  }, WS_OPTIMIZATION_CONSTANTS.SERVER_BOSS_SYNC_COALESCE_MS);
 
   // Prune stale disconnected peers every 15 seconds
   setInterval(() => {
@@ -111,11 +357,12 @@ async function startServer() {
     const expired: PeerState[] = [];
     peers.forEach((p) => {
       const sock = peerSockets.get(p.id);
-      if (!sock || sock.readyState !== WebSocket.OPEN || now - p.updatedAt > 45000) {
+      if (!sock || sock.readyState !== WebSocket.OPEN || now - p.updatedAt > 60000) {
         expired.push(p);
       }
     });
     expired.forEach((p) => {
+      clearPeerFromDirtyQueues(p.roomId, p.id);
       peers.delete(p.id);
       peerSockets.delete(p.id);
       broadcastToRoom(p.roomId, {
@@ -497,6 +744,955 @@ async function startServer() {
     }
   });
 
+  // --- KaroPay Server-Verified Billing API (Checkout / Verification / Cancel) ---
+  const ORDER_ID_PATTERN = /^aeth_[a-zA-Z0-9_-]{8,32}$/;
+  const karopayOrdersFilePath = path.join(__dirname, 'data', 'karopay-orders.json');
+  const billingOrders = new Map<string, BillingOrderRecord>();
+
+  try {
+    if (fs.existsSync(karopayOrdersFilePath)) {
+      const parsed = JSON.parse(fs.readFileSync(karopayOrdersFilePath, 'utf-8'));
+      const list = Array.isArray(parsed?.orders) ? parsed.orders : [];
+      for (const item of list) {
+        if (item && typeof item.orderId === 'string' && ORDER_ID_PATTERN.test(item.orderId)) {
+          billingOrders.set(item.orderId, item as BillingOrderRecord);
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[KaroPay] Failed to load persisted orders:', err);
+  }
+
+  const persistBillingOrders = () => {
+    try {
+      const dir = path.dirname(karopayOrdersFilePath);
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+      const latest = Array.from(billingOrders.values())
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .slice(0, 500);
+      if (billingOrders.size > 500) {
+        billingOrders.clear();
+        for (const rec of latest) {
+          billingOrders.set(rec.orderId, rec);
+        }
+      }
+      const tmpPath = `${karopayOrdersFilePath}.tmp`;
+      fs.writeFileSync(tmpPath, JSON.stringify({ orders: latest }, null, 2), 'utf-8');
+      fs.renameSync(tmpPath, karopayOrdersFilePath);
+    } catch (err) {
+      console.error('[KaroPay] Failed to persist orders:', err);
+    }
+  };
+
+  const getKaroPayServerConfig = () => {
+    const apiKey = String(process.env.KAROPAY_API_KEY || '').trim();
+    const receiveCode = String(process.env.KAROPAY_RECEIVE_CODE || '').trim();
+    const apiBase = resolveSafeKaroPayBaseUrl(process.env.KAROPAY_API_BASE);
+    const authMode: 'api_key' | 'receive_code' | 'none' = apiKey
+      ? 'api_key'
+      : receiveCode
+      ? 'receive_code'
+      : 'none';
+    return {
+      configured: authMode !== 'none',
+      authMode,
+      apiBase,
+      apiKey,
+      receiveCode,
+    };
+  };
+
+  const resolvePublicAppOrigin = (req: express.Request): string => {
+    const envUrl = String(process.env.APP_URL || '').trim();
+    if (envUrl && !envUrl.includes('MY_APP_URL')) {
+      try {
+        const parsed = new URL(envUrl);
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+          return parsed.origin;
+        }
+      } catch {}
+    }
+    const rawProto = String(req.get('x-forwarded-proto') || req.protocol || 'https')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    const proto = rawProto === 'http' ? 'http' : 'https';
+    const rawHost = String(req.get('x-forwarded-host') || req.get('host') || 'localhost:3000')
+      .split(',')[0]
+      .trim();
+    if (/^[a-zA-Z0-9.-]+(:\d{1,5})?$/.test(rawHost)) {
+      return `${proto}://${rawHost}`;
+    }
+    return 'http://localhost:3000';
+  };
+
+  const mapKaroPayErrorMessage = (code: string, fallback: string): string => {
+    switch (code) {
+      case 'UNAUTHORIZED':
+        return 'KaroPay APIキーの認証に失敗しました。サーバー設定を確認してください。';
+      case 'CODE_NOT_FOUND':
+        return 'KaroPay サイト受取コードが見つかりません。サーバー設定を確認してください。';
+      case 'INVALID_AMOUNT':
+        return '決済金額が不正です。';
+      case 'CHECKOUT_SESSION_NOT_FOUND':
+        return 'KaroPayの決済セッションが見つかりませんでした。';
+      case 'CHECKOUT_SESSION_NOT_PAYABLE':
+        return 'この決済セッションはすでに期限切れまたは完了済みです。';
+      case 'RATE_LIMITED':
+        return 'リクエストが集中しています。少し待ってから再試行してください。';
+      default:
+        return fallback;
+    }
+  };
+
+  const callKaroPayApi = async (
+    apiBase: string,
+    method: 'GET' | 'POST',
+    apiPath: string,
+    options: {
+      apiKey?: string;
+      idempotencyKey?: string;
+      body?: Record<string, unknown>;
+    } = {}
+  ): Promise<{ ok: boolean; status: number; data: any }> => {
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+    };
+    if (options.apiKey) {
+      headers.Authorization = `Bearer ${options.apiKey}`;
+    }
+    if (options.idempotencyKey) {
+      headers['Idempotency-Key'] = options.idempotencyKey;
+    }
+    if (method === 'POST') {
+      headers['Content-Type'] = 'application/json';
+    }
+    const response = await fetch(`${apiBase}${apiPath}`, {
+      method,
+      headers,
+      body: method === 'POST' ? JSON.stringify(options.body || {}) : undefined,
+      signal: AbortSignal.timeout(10000),
+    });
+    const text = await response.text();
+    let data: any = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      data = { ok: false, error: 'INVALID_JSON', raw: text.slice(0, 200) };
+    }
+    return {
+      ok: response.ok && Boolean(data?.ok !== false),
+      status: response.status,
+      data,
+    };
+  };
+
+  app.get('/api/billing/config', (_req, res) => {
+    const config = getKaroPayServerConfig();
+    res.setHeader('Cache-Control', 'no-cache');
+    res.json({
+      configured: config.configured,
+      authMode: config.authMode,
+      catalog: BILLING_CATALOG,
+      manageUrl: `${config.apiBase}/subscriptions`,
+    });
+  });
+
+  app.get('/api/billing/orders', (req, res) => {
+    const rawIds = String(req.query.orderIds || '').trim();
+    if (!rawIds) {
+      return res.json({ orders: [] });
+    }
+    const requestedIds = rawIds
+      .split(',')
+      .map((id) => id.trim())
+      .filter((id) => ORDER_ID_PATTERN.test(id))
+      .slice(0, 25);
+    const matched: BillingOrderRecord[] = [];
+    for (const id of requestedIds) {
+      const rec = billingOrders.get(id);
+      if (rec) matched.push(rec);
+    }
+    matched.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    res.setHeader('Cache-Control', 'no-cache');
+    return res.json({ orders: matched });
+  });
+
+  app.post('/api/billing/orders', billingCreateLimiter, async (req, res) => {
+    try {
+      const config = getKaroPayServerConfig();
+      if (config.authMode === 'none') {
+        return res.status(503).json({
+          ok: false,
+          errorCode: 'KAROPAY_NOT_CONFIGURED',
+          error:
+            'KaroPay決済はまだ有効化されていません。環境変数 KAROPAY_API_KEY（または KAROPAY_RECEIVE_CODE）を設定してください。',
+        });
+      }
+
+      const productId = String(req.body?.productId || '').trim();
+      const playerName =
+        String(req.body?.playerName || '冒険者')
+          .replace(/[\r\n\t]/g, ' ')
+          .trim()
+          .slice(0, 24) || '冒険者';
+
+      const product = getBillingProductById(productId);
+      if (!product) {
+        return res.status(400).json({
+          ok: false,
+          errorCode: 'UNKNOWN_PRODUCT',
+          error: '指定された商品が見つかりません。',
+        });
+      }
+
+      const orderId = `aeth_${randomUUID().replace(/-/g, '').slice(0, 20)}`;
+      const origin = resolvePublicAppOrigin(req);
+      const successUrl = `${origin}/?karopay_order=${encodeURIComponent(orderId)}&karopay_result=success`;
+      const cancelUrl = `${origin}/?karopay_order=${encodeURIComponent(orderId)}&karopay_result=cancel`;
+      const description = `Aetheria Online - ${product.name} (${playerName})`.slice(0, 120);
+
+      const sessionPayload: Record<string, unknown> = {
+        amount: product.amount,
+        description,
+        clientReferenceId: orderId,
+        successUrl,
+        cancelUrl,
+        expiresInMinutes: 30,
+        mode: product.mode,
+      };
+      if (product.mode === 'subscription' && product.subscription) {
+        sessionPayload.subscription = {
+          interval: product.subscription.interval,
+          intervalCount: product.subscription.intervalCount,
+        };
+      }
+
+      let apiRes: { ok: boolean; status: number; data: any };
+      if (config.authMode === 'api_key') {
+        apiRes = await callKaroPayApi(config.apiBase, 'POST', '/api/checkout/sessions', {
+          apiKey: config.apiKey,
+          idempotencyKey: orderId,
+          body: sessionPayload,
+        });
+      } else {
+        apiRes = await callKaroPayApi(config.apiBase, 'POST', '/api/checkout/public/sessions', {
+          body: {
+            receiveCode: config.receiveCode,
+            ...sessionPayload,
+          },
+        });
+      }
+
+      if (!apiRes.ok) {
+        const errCode = String(apiRes.data?.error || 'KAROPAY_CREATE_FAILED');
+        return res.status(apiRes.status >= 400 && apiRes.status < 600 ? apiRes.status : 502).json({
+          ok: false,
+          errorCode: errCode,
+          error: mapKaroPayErrorMessage(errCode, 'KaroPay決済セッションの作成に失敗しました。'),
+        });
+      }
+
+      const session = apiRes.data?.checkoutSession as KaroPayCheckoutSessionPayload | undefined;
+      const rawUrl = apiRes.data?.url || (apiRes.data?.checkoutSession as any)?.checkoutUrl;
+      if (!session?.id || !isSafeKaroPayCheckoutUrl(rawUrl)) {
+        return res.status(502).json({
+          ok: false,
+          errorCode: 'INVALID_KAROPAY_RESPONSE',
+          error: 'KaroPayから不正な決済URLが返されました。',
+        });
+      }
+
+      const order: BillingOrderRecord = {
+        orderId,
+        productId: product.id,
+        productName: product.name,
+        amount: product.amount,
+        mode: product.mode,
+        sessionId: String(session.id),
+        checkoutUrl: rawUrl,
+        status: 'open',
+        fulfilled: false,
+        payerName: null,
+        subscriptionId: session.subscription?.id ? String(session.subscription.id) : null,
+        transferId: null,
+        playerName,
+        ownerUid: null,
+        createdAt: new Date().toISOString(),
+        expiresAt: session.expiresAt ? String(session.expiresAt) : null,
+        paidAt: null,
+        fulfilledAt: null,
+        authMode: config.authMode,
+      };
+
+      billingOrders.set(orderId, order);
+      persistBillingOrders();
+      return res.status(201).json({ ok: true, order });
+    } catch (error: any) {
+      console.error('[KaroPay] Create order error:', error?.message || error);
+      return res.status(502).json({
+        ok: false,
+        errorCode: 'KAROPAY_NETWORK_ERROR',
+        error: 'KaroPayサーバーへの接続に失敗しました。しばらく待って再試行してください。',
+      });
+    }
+  });
+
+  app.post('/api/billing/orders/:orderId/verify', billingVerifyLimiter, async (req, res) => {
+    try {
+      const orderId = String(req.params.orderId || '').trim();
+      if (!ORDER_ID_PATTERN.test(orderId)) {
+        return res.status(400).json({ ok: false, errorCode: 'INVALID_ORDER_ID', error: '注文IDの形式が不正です。' });
+      }
+      const order = billingOrders.get(orderId);
+      if (!order) {
+        return res.status(404).json({ ok: false, errorCode: 'ORDER_NOT_FOUND', error: '注文履歴が見つかりませんでした。' });
+      }
+      const product = getBillingProductById(order.productId);
+      if (!product) {
+        return res.status(404).json({ ok: false, errorCode: 'UNKNOWN_PRODUCT', error: '対象商品が見つかりません。' });
+      }
+
+      // Already verified & fulfilled on server — return idempotent confirmation
+      if (order.fulfilled) {
+        return res.json({
+          ok: true,
+          order,
+          product,
+          verified: true,
+          newlyFulfilled: false,
+          reason: 'ALREADY_FULFILLED',
+        });
+      }
+
+      const config = getKaroPayServerConfig();
+      const useApiKey = order.authMode === 'api_key' && Boolean(config.apiKey);
+      const encodedSessionId = encodeURIComponent(order.sessionId);
+      const apiRes = useApiKey
+        ? await callKaroPayApi(config.apiBase, 'GET', `/api/checkout/sessions/${encodedSessionId}`, {
+            apiKey: config.apiKey,
+          })
+        : await callKaroPayApi(
+            config.apiBase,
+            'GET',
+            `/api/checkout/public/sessions/${encodedSessionId}`
+          );
+
+      if (!apiRes.ok) {
+        const errCode = String(apiRes.data?.error || 'KAROPAY_VERIFY_FAILED');
+        return res.status(apiRes.status >= 400 && apiRes.status < 600 ? apiRes.status : 502).json({
+          ok: false,
+          errorCode: errCode,
+          error: mapKaroPayErrorMessage(errCode, 'KaroPay決済の確認に失敗しました。'),
+        });
+      }
+
+      const session = apiRes.data?.checkoutSession as KaroPayCheckoutSessionPayload | undefined;
+      const validStatuses = new Set(['open', 'paying', 'paid', 'expired', 'canceled']);
+      if (session?.status && validStatuses.has(session.status)) {
+        order.status = session.status as BillingOrderRecord['status'];
+      }
+      if (session?.payerName) order.payerName = String(session.payerName).slice(0, 48);
+      if (session?.transferId) order.transferId = String(session.transferId).slice(0, 64);
+      if (session?.paidAt) order.paidAt = String(session.paidAt);
+      if (session?.expiresAt) order.expiresAt = String(session.expiresAt);
+      if (session?.subscription?.id) order.subscriptionId = String(session.subscription.id);
+
+      const verification = verifyKaroPaySessionAgainstOrder(order, session);
+      if (verification.validPaid) {
+        order.fulfilled = true;
+        order.fulfilledAt = new Date().toISOString();
+        billingOrders.set(order.orderId, order);
+        persistBillingOrders();
+        return res.json({
+          ok: true,
+          order,
+          product,
+          verified: true,
+          newlyFulfilled: true,
+          reason: 'OK',
+        });
+      }
+
+      billingOrders.set(order.orderId, order);
+      persistBillingOrders();
+      return res.json({
+        ok: true,
+        order,
+        product,
+        verified: false,
+        newlyFulfilled: false,
+        reason: verification.reason,
+      });
+    } catch (error: any) {
+      console.error('[KaroPay] Verify order error:', error?.message || error);
+      return res.status(502).json({
+        ok: false,
+        errorCode: 'KAROPAY_NETWORK_ERROR',
+        error: 'KaroPayサーバーへの照会に失敗しました。少し待ってから再確認してください。',
+      });
+    }
+  });
+
+  app.post('/api/billing/orders/:orderId/cancel', async (req, res) => {
+    try {
+      const orderId = String(req.params.orderId || '').trim();
+      if (!ORDER_ID_PATTERN.test(orderId)) {
+        return res.status(400).json({ ok: false, errorCode: 'INVALID_ORDER_ID', error: '注文IDの形式が不正です。' });
+      }
+      const order = billingOrders.get(orderId);
+      if (!order) {
+        return res.status(404).json({ ok: false, errorCode: 'ORDER_NOT_FOUND', error: '注文履歴が見つかりませんでした。' });
+      }
+      if (order.fulfilled || order.status === 'paid') {
+        return res.status(409).json({
+          ok: false,
+          errorCode: 'ORDER_ALREADY_PAID',
+          error: 'すでに支払い完了済みの注文は取り消せません。',
+        });
+      }
+
+      const config = getKaroPayServerConfig();
+      if (order.status === 'open' && order.authMode === 'api_key' && config.apiKey) {
+        await callKaroPayApi(
+          config.apiBase,
+          'POST',
+          `/api/checkout/sessions/${encodeURIComponent(order.sessionId)}/cancel`,
+          { apiKey: config.apiKey, body: {} }
+        ).catch(() => null);
+      }
+
+      order.status = 'canceled';
+      billingOrders.set(order.orderId, order);
+      persistBillingOrders();
+      return res.json({ ok: true, order });
+    } catch (error: any) {
+      console.error('[KaroPay] Cancel order error:', error?.message || error);
+      return res.status(500).json({ ok: false, error: '注文の取り消しに失敗しました。' });
+    }
+  });
+
+  // --- Casino Coin -> KaroPay Balance Cashout & Live Operations Config ---
+  const CASHOUT_ID_PATTERN = /^cso_[a-zA-Z0-9_-]{8,32}$/;
+  const cashoutsFilePath = path.join(__dirname, 'data', 'casino-cashouts.json');
+  const opsConfigFilePath = path.join(__dirname, 'data', 'ops-config.json');
+  const adminAuthFilePath = path.join(__dirname, 'data', 'admin-auth.json');
+  const adminAuditFilePath = path.join(__dirname, 'data', 'admin-audit-log.json');
+
+  const atomicWriteJson = (filePath: string, payload: unknown) => {
+    const dir = path.dirname(filePath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    const tmpPath = `${filePath}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), 'utf-8');
+    fs.renameSync(tmpPath, filePath);
+  };
+
+  const casinoCashouts = new Map<string, CasinoCashoutRequest>();
+  try {
+    if (fs.existsSync(cashoutsFilePath)) {
+      const parsed = JSON.parse(fs.readFileSync(cashoutsFilePath, 'utf-8'));
+      const list = Array.isArray(parsed?.cashouts) ? parsed.cashouts : [];
+      for (const item of list) {
+        if (item && typeof item.cashoutId === 'string' && CASHOUT_ID_PATTERN.test(item.cashoutId)) {
+          casinoCashouts.set(item.cashoutId, item as CasinoCashoutRequest);
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[CasinoCashout] Failed to load persisted cashouts:', err);
+  }
+
+  const persistCasinoCashouts = () => {
+    try {
+      const latest = Array.from(casinoCashouts.values())
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .slice(0, 500);
+      atomicWriteJson(cashoutsFilePath, { cashouts: latest });
+    } catch (err) {
+      console.error('[CasinoCashout] Failed to persist cashouts:', err);
+    }
+  };
+
+  interface OpsConfigState {
+    announcement: string;
+    cashoutEnabled: boolean;
+    updatedAt: string;
+  }
+
+  let opsConfig: OpsConfigState = {
+    announcement: '',
+    cashoutEnabled: true,
+    updatedAt: new Date().toISOString(),
+  };
+  try {
+    if (fs.existsSync(opsConfigFilePath)) {
+      const parsed = JSON.parse(fs.readFileSync(opsConfigFilePath, 'utf-8'));
+      if (parsed && typeof parsed === 'object') {
+        opsConfig = {
+          announcement: String(parsed.announcement || '').slice(0, 180),
+          cashoutEnabled: parsed.cashoutEnabled !== false,
+          updatedAt: String(parsed.updatedAt || new Date().toISOString()),
+        };
+      }
+    }
+  } catch {}
+
+  const persistOpsConfig = () => {
+    try {
+      atomicWriteJson(opsConfigFilePath, opsConfig);
+    } catch (err) {
+      console.error('[OpsConfig] Failed to persist config:', err);
+    }
+  };
+
+  interface AdminAuditEntry {
+    id: string;
+    timestamp: string;
+    actor: string;
+    action: string;
+    detail: string;
+  }
+  let adminAuditLog: AdminAuditEntry[] = [];
+  try {
+    if (fs.existsSync(adminAuditFilePath)) {
+      const parsed = JSON.parse(fs.readFileSync(adminAuditFilePath, 'utf-8'));
+      if (Array.isArray(parsed?.entries)) {
+        adminAuditLog = parsed.entries.slice(0, 200);
+      }
+    }
+  } catch {}
+
+  const appendAdminAudit = (actor: string, action: string, detail: string) => {
+    const entry: AdminAuditEntry = {
+      id: `aud_${randomUUID().replace(/-/g, '').slice(0, 12)}`,
+      timestamp: new Date().toISOString(),
+      actor: String(actor || 'admin').slice(0, 64),
+      action: String(action || 'action').slice(0, 48),
+      detail: String(detail || '').replace(/[\r\n\t]/g, ' ').slice(0, 200),
+    };
+    adminAuditLog = [entry, ...adminAuditLog].slice(0, 200);
+    try {
+      atomicWriteJson(adminAuditFilePath, { entries: adminAuditLog });
+    } catch {}
+  };
+
+  // --- Hidden Admin Operations Authentication (Server-Enforced) ---
+  // Default owner email allowlist (overridable via ADMIN_EMAILS env var)
+  const DEFAULT_ADMIN_EMAIL = 'haru.haru127genrei@gmail.com';
+  const getAdminEmailAllowlist = (): Set<string> => {
+    const envRaw = String(process.env.ADMIN_EMAILS || '').trim();
+    const list = envRaw
+      ? envRaw.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)
+      : [DEFAULT_ADMIN_EMAIL];
+    if (!list.includes(DEFAULT_ADMIN_EMAIL)) {
+      list.push(DEFAULT_ADMIN_EMAIL);
+    }
+    return new Set(list);
+  };
+
+  // Ephemeral HMAC signing key (in-memory randomBytes fallback; never hardcoded)
+  const adminTokenSecret =
+    String(process.env.ADMIN_SESSION_SECRET || '').trim() || randomBytes(32).toString('hex');
+
+  interface StoredAdminCredential {
+    salt: string;
+    hashHex: string;
+    claimedAt: string;
+  }
+  let storedAdminCredential: StoredAdminCredential | null = null;
+  try {
+    if (fs.existsSync(adminAuthFilePath)) {
+      const parsed = JSON.parse(fs.readFileSync(adminAuthFilePath, 'utf-8'));
+      if (parsed && typeof parsed.salt === 'string' && typeof parsed.hashHex === 'string') {
+        storedAdminCredential = parsed as StoredAdminCredential;
+      }
+    }
+  } catch {}
+
+  const sha256Buf = (value: string) => createHash('sha256').update(value, 'utf8').digest();
+
+  const verifyAdminPasscode = (candidate: string): boolean => {
+    const envPasscode = String(process.env.ADMIN_PASSCODE || '').trim();
+    if (envPasscode) {
+      return timingSafeEqual(sha256Buf(candidate), sha256Buf(envPasscode));
+    }
+    if (!storedAdminCredential) return false;
+    try {
+      const derived = scryptSync(candidate, storedAdminCredential.salt, 64);
+      const expected = Buffer.from(storedAdminCredential.hashHex, 'hex');
+      if (derived.length !== expected.length) return false;
+      return timingSafeEqual(derived, expected);
+    } catch {
+      return false;
+    }
+  };
+
+  const issueAdminSessionToken = (actor: string): { token: string; expiresAt: string } => {
+    const exp = Date.now() + 4 * 60 * 60 * 1000; // 4 hours
+    const payloadB64 = Buffer.from(
+      JSON.stringify({ sub: actor, role: 'admin', exp }),
+      'utf8'
+    ).toString('base64url');
+    const sig = createHmac('sha256', adminTokenSecret).update(payloadB64).digest('base64url');
+    return {
+      token: `adm1.${payloadB64}.${sig}`,
+      expiresAt: new Date(exp).toISOString(),
+    };
+  };
+
+  const verifyAdminSessionToken = (token: string): { valid: boolean; actor?: string } => {
+    const parts = token.split('.');
+    if (parts.length !== 3 || parts[0] !== 'adm1') return { valid: false };
+    const [, payloadB64, sigB64] = parts;
+    const expectedSig = createHmac('sha256', adminTokenSecret).update(payloadB64).digest('base64url');
+    const a = Buffer.from(sigB64, 'utf8');
+    const b = Buffer.from(expectedSig, 'utf8');
+    if (a.length !== b.length || !timingSafeEqual(a, b)) return { valid: false };
+    try {
+      const decoded = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+      if (decoded?.role !== 'admin' || typeof decoded?.exp !== 'number' || decoded.exp <= Date.now()) {
+        return { valid: false };
+      }
+      return { valid: true, actor: String(decoded.sub || 'admin') };
+    } catch {
+      return { valid: false };
+    }
+  };
+
+  interface AdminRequest extends express.Request {
+    adminActor?: string;
+  }
+
+  const requireAdminAuth: express.RequestHandler = async (req: AdminRequest, res, next) => {
+    const authHeader = String(req.headers.authorization || '');
+    if (!authHeader.startsWith('Bearer ')) {
+      securityMetrics.failedAdminAuthAttempts += 1;
+      return res.status(401).json({ ok: false, error: '管理者認証が必要です。' });
+    }
+    const token = authHeader.slice('Bearer '.length).trim();
+    if (!token) {
+      securityMetrics.failedAdminAuthAttempts += 1;
+      return res.status(401).json({ ok: false, error: '認証トークンが不足しています。' });
+    }
+
+    // 1) Check server-signed admin session token
+    if (token.startsWith('adm1.')) {
+      const check = verifyAdminSessionToken(token);
+      if (check.valid && check.actor) {
+        req.adminActor = check.actor;
+        return next();
+      }
+      securityMetrics.failedAdminAuthAttempts += 1;
+      return res.status(401).json({ ok: false, error: '管理者セッションが無効または期限切れです。' });
+    }
+
+    // 2) Check Firebase Google Auth ID Token against strict Admin Email Allowlist
+    try {
+      const decoded = await adminAuth.verifyIdToken(token);
+      const email = String(decoded.email || '').trim().toLowerCase();
+      if (email && decoded.email_verified && getAdminEmailAllowlist().has(email)) {
+        req.adminActor = email;
+        return next();
+      }
+      securityMetrics.failedAdminAuthAttempts += 1;
+      return res.status(403).json({ ok: false, error: 'このアカウントには管理者権限がありません。' });
+    } catch {
+      securityMetrics.failedAdminAuthAttempts += 1;
+      return res.status(401).json({ ok: false, error: '管理者認証の検証に失敗しました。' });
+    }
+  };
+
+  // Public read-only live ops status (announcement banner & cashout rate)
+  app.get('/api/ops/status', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-cache');
+    res.json({
+      announcement: opsConfig.announcement,
+      cashoutEnabled: opsConfig.cashoutEnabled,
+      cashoutRateCoinsPerDollar: CASINO_KAROPAY_COINS_PER_DOLLAR,
+      minCoins: CASINO_KAROPAY_MIN_COINS,
+      maxCoins: CASINO_KAROPAY_MAX_COINS,
+      updatedAt: opsConfig.updatedAt,
+    });
+  });
+
+  // Player Casino -> KaroPay Cashout endpoints
+  app.get('/api/casino/cashout', (req, res) => {
+    const rawIds = String(req.query.cashoutIds || '').trim();
+    if (!rawIds) {
+      return res.json({ requests: [] });
+    }
+    const ids = rawIds
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => CASHOUT_ID_PATTERN.test(s))
+      .slice(0, 25);
+    const matched: CasinoCashoutRequest[] = [];
+    for (const id of ids) {
+      const rec = casinoCashouts.get(id);
+      if (rec) matched.push(rec);
+    }
+    matched.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    res.setHeader('Cache-Control', 'no-cache');
+    return res.json({ requests: matched });
+  });
+
+  app.post('/api/casino/cashout', casinoCashoutLimiter, (req, res) => {
+    if (!opsConfig.cashoutEnabled) {
+      return res.status(503).json({
+        ok: false,
+        error: '現在、カジノコインのKaroPay換金受付は運営により一時停止されています。',
+      });
+    }
+    const validation = validateCasinoCashoutInput(
+      req.body?.coinAmount,
+      req.body?.karopayRecipient
+    );
+    if (!validation.valid) {
+      return res.status(400).json({ ok: false, error: validation.error });
+    }
+    const playerName =
+      String(req.body?.playerName || '冒険者')
+        .replace(/[\r\n\t<>]/g, '')
+        .trim()
+        .slice(0, 24) || '冒険者';
+
+    const cashoutId = `cso_${randomUUID().replace(/-/g, '').slice(0, 18)}`;
+    const record: CasinoCashoutRequest = {
+      cashoutId,
+      playerName,
+      karopayRecipient: validation.karopayRecipient,
+      coinAmount: validation.coinAmount,
+      karopayDollars: validation.karopayDollars,
+      status: 'pending',
+      transferId: null,
+      adminNote: null,
+      createdAt: new Date().toISOString(),
+      processedAt: null,
+    };
+
+    casinoCashouts.set(cashoutId, record);
+    persistCasinoCashouts();
+    return res.status(201).json({ ok: true, request: record });
+  });
+
+  // Hidden Admin Operations Auth endpoints (rate-limited, zero public links)
+  app.get('/api/admin/auth/status', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const envPasscodeConfigured = Boolean(String(process.env.ADMIN_PASSCODE || '').trim());
+    res.json({
+      envPasscodeConfigured,
+      bootstrapRequired: !envPasscodeConfigured && !storedAdminCredential,
+      firebaseAdminEnabled: true,
+    });
+  });
+
+  app.post('/api/admin/auth/bootstrap', adminAuthLimiter, (req, res) => {
+    const envPasscodeConfigured = Boolean(String(process.env.ADMIN_PASSCODE || '').trim());
+    if (envPasscodeConfigured || storedAdminCredential) {
+      return res.status(403).json({
+        ok: false,
+        error: '管理者パスコードはすでに設定済みです。ログインフォームを使用してください。',
+      });
+    }
+    const passcode = String(req.body?.passcode || '').trim();
+    if (passcode.length < 10 || passcode.length > 128) {
+      return res.status(400).json({
+        ok: false,
+        error: '初回管理者パスコードは10文字以上128文字以下で設定してください。',
+      });
+    }
+    const salt = randomBytes(16).toString('hex');
+    const hashHex = scryptSync(passcode, salt, 64).toString('hex');
+    storedAdminCredential = {
+      salt,
+      hashHex,
+      claimedAt: new Date().toISOString(),
+    };
+    try {
+      atomicWriteJson(adminAuthFilePath, storedAdminCredential);
+    } catch {
+      return res.status(500).json({ ok: false, error: '管理者認証情報の保存に失敗しました。' });
+    }
+    const session = issueAdminSessionToken('owner-passcode');
+    appendAdminAudit('owner-passcode', 'ADMIN_BOOTSTRAP', '初回管理者パスコードを設定しました');
+    return res.status(201).json({
+      ok: true,
+      token: session.token,
+      expiresAt: session.expiresAt,
+      actor: 'owner-passcode',
+    });
+  });
+
+  app.post('/api/admin/auth/login', adminAuthLimiter, (req, res) => {
+    const passcode = String(req.body?.passcode || '').trim();
+    if (!passcode || !verifyAdminPasscode(passcode)) {
+      securityMetrics.failedAdminAuthAttempts += 1;
+      return res.status(401).json({ ok: false, error: '管理者パスコードが正しくありません。' });
+    }
+    const session = issueAdminSessionToken('owner-passcode');
+    appendAdminAudit('owner-passcode', 'ADMIN_LOGIN', 'パスコードで運営コンソールへログイン');
+    return res.json({
+      ok: true,
+      token: session.token,
+      expiresAt: session.expiresAt,
+      actor: 'owner-passcode',
+    });
+  });
+
+  // Protected Admin Operations Console endpoints (STRICT server-side auth)
+  app.get('/api/admin/overview', requireAdminAuth, (req: AdminRequest, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const allOrders = Array.from(billingOrders.values()).sort((a, b) =>
+      b.createdAt.localeCompare(a.createdAt)
+    );
+    const paidOrders = allOrders.filter((o) => o.status === 'paid' || o.fulfilled);
+    const totalRevenueDollars = paidOrders.reduce((sum, o) => sum + o.amount, 0);
+
+    const allCashouts = Array.from(casinoCashouts.values()).sort((a, b) =>
+      b.createdAt.localeCompare(a.createdAt)
+    );
+    const pendingCashouts = allCashouts.filter((c) => c.status === 'pending');
+    const paidCashouts = allCashouts.filter((c) => c.status === 'paid');
+
+    const roomCounts: Record<string, number> = {};
+    peers.forEach((p) => {
+      roomCounts[p.roomId] = (roomCounts[p.roomId] || 0) + 1;
+    });
+
+    const karopayCfg = getKaroPayServerConfig();
+    return res.json({
+      ok: true,
+      actor: req.adminActor || 'admin',
+      karopay: {
+        configured: karopayCfg.configured,
+        authMode: karopayCfg.authMode,
+        portalUrl: `${karopayCfg.apiBase}/`,
+      },
+      onlinePlayers: peers.size,
+      roomCounts,
+      billingSummary: {
+        totalOrders: allOrders.length,
+        paidOrdersCount: paidOrders.length,
+        openOrdersCount: allOrders.filter((o) => o.status === 'open' || o.status === 'paying').length,
+        totalRevenueDollars,
+      },
+      cashoutSummary: {
+        totalRequests: allCashouts.length,
+        pendingCount: pendingCashouts.length,
+        pendingDollars: pendingCashouts.reduce((s, c) => s + c.karopayDollars, 0),
+        paidDollars: paidCashouts.reduce((s, c) => s + c.karopayDollars, 0),
+      },
+      securityMetrics,
+      opsConfig,
+      recentOrders: allOrders.slice(0, 60),
+      cashouts: allCashouts.slice(0, 60),
+      auditLog: adminAuditLog.slice(0, 40),
+    });
+  });
+
+  app.post('/api/admin/cashouts/:cashoutId/decision', requireAdminAuth, (req: AdminRequest, res) => {
+    const cashoutId = String(req.params.cashoutId || '').trim();
+    if (!CASHOUT_ID_PATTERN.test(cashoutId)) {
+      return res.status(400).json({ ok: false, error: '換金申請IDの形式が不正です。' });
+    }
+    const record = casinoCashouts.get(cashoutId);
+    if (!record) {
+      return res.status(404).json({ ok: false, error: '換金申請が見つかりませんでした。' });
+    }
+    const decision = String(req.body?.decision || '').trim();
+    if (decision !== 'paid' && decision !== 'rejected') {
+      return res.status(400).json({ ok: false, error: 'decision は paid または rejected を指定してください。' });
+    }
+    const transferId = String(req.body?.transferId || '')
+      .replace(/[\r\n\t<>]/g, '')
+      .trim()
+      .slice(0, 64);
+    const adminNote = String(req.body?.adminNote || '')
+      .replace(/[\r\n\t<>]/g, '')
+      .trim()
+      .slice(0, 140);
+
+    record.status = decision;
+    record.transferId = transferId || record.transferId;
+    record.adminNote = adminNote || null;
+    record.processedAt = new Date().toISOString();
+    casinoCashouts.set(cashoutId, record);
+    persistCasinoCashouts();
+
+    appendAdminAudit(
+      req.adminActor || 'admin',
+      decision === 'paid' ? 'CASHOUT_PAID' : 'CASHOUT_REJECTED',
+      `${cashoutId} (${record.karopayRecipient} / $${record.karopayDollars}) -> ${decision}`
+    );
+    return res.json({ ok: true, request: record });
+  });
+
+  app.post('/api/admin/ops-config', requireAdminAuth, (req: AdminRequest, res) => {
+    if (typeof req.body?.announcement === 'string') {
+      opsConfig.announcement = req.body.announcement
+        .replace(/[\r\n\t<>]/g, ' ')
+        .trim()
+        .slice(0, 180);
+    }
+    if (typeof req.body?.cashoutEnabled === 'boolean') {
+      opsConfig.cashoutEnabled = req.body.cashoutEnabled;
+    }
+    opsConfig.updatedAt = new Date().toISOString();
+    persistOpsConfig();
+    appendAdminAudit(
+      req.adminActor || 'admin',
+      'OPS_CONFIG_UPDATE',
+      `cashoutEnabled=${opsConfig.cashoutEnabled}, announcement="${opsConfig.announcement.slice(0, 50)}"`
+    );
+    return res.json({ ok: true, opsConfig });
+  });
+
+  app.post('/api/admin/billing/:orderId/verify', requireAdminAuth, async (req: AdminRequest, res) => {
+    const orderId = String(req.params.orderId || '').trim();
+    if (!ORDER_ID_PATTERN.test(orderId)) {
+      return res.status(400).json({ ok: false, error: '注文IDの形式が不正です。' });
+    }
+    const order = billingOrders.get(orderId);
+    if (!order) {
+      return res.status(404).json({ ok: false, error: '注文が見つかりません。' });
+    }
+    try {
+      const config = getKaroPayServerConfig();
+      const useApiKey = order.authMode === 'api_key' && Boolean(config.apiKey);
+      const encodedSessionId = encodeURIComponent(order.sessionId);
+      const apiRes = useApiKey
+        ? await callKaroPayApi(config.apiBase, 'GET', `/api/checkout/sessions/${encodedSessionId}`, {
+            apiKey: config.apiKey,
+          })
+        : await callKaroPayApi(
+            config.apiBase,
+            'GET',
+            `/api/checkout/public/sessions/${encodedSessionId}`
+          );
+      if (!apiRes.ok) {
+        return res.status(502).json({ ok: false, error: 'KaroPay照会に失敗しました。' });
+      }
+      const session = apiRes.data?.checkoutSession as KaroPayCheckoutSessionPayload | undefined;
+      const validStatuses = new Set(['open', 'paying', 'paid', 'expired', 'canceled']);
+      if (session?.status && validStatuses.has(session.status)) {
+        order.status = session.status as BillingOrderRecord['status'];
+      }
+      if (session?.payerName) order.payerName = String(session.payerName).slice(0, 48);
+      if (session?.transferId) order.transferId = String(session.transferId).slice(0, 64);
+      if (session?.paidAt) order.paidAt = String(session.paidAt);
+      billingOrders.set(order.orderId, order);
+      persistBillingOrders();
+      appendAdminAudit(req.adminActor || 'admin', 'BILLING_ADMIN_VERIFY', `${orderId} -> ${order.status}`);
+      return res.json({ ok: true, order });
+    } catch {
+      return res.status(502).json({ ok: false, error: 'KaroPayサーバーへの接続に失敗しました。' });
+    }
+  });
+
   // --- Cloud SQL Save / Load / Delete API Routes (Protected by Firebase Google Auth) ---
   app.get('/api/saves', requireAuth, async (req: AuthRequest, res) => {
     try {
@@ -693,54 +1889,73 @@ async function startServer() {
       initialRoom,
       {
         type: 'peer:joined',
-        peer: initialPeer,
+        peer: serializePeerForWire(initialPeer),
       },
       peerId
     );
 
+    let rateWindowStart = Date.now();
+    let rateMsgCount = 0;
+
     ws.on('message', (raw) => {
       try {
+        const now = Date.now();
+        if (now - rateWindowStart >= 1000) {
+          rateWindowStart = now;
+          rateMsgCount = 0;
+        }
+        rateMsgCount += 1;
+        if (rateMsgCount > WS_OPTIMIZATION_CONSTANTS.MAX_MESSAGES_PER_SEC) {
+          return;
+        }
+
         const packet = JSON.parse(raw.toString());
+        if (!packet || typeof packet !== 'object') return;
         const curPeer = peers.get(peerId);
         if (!curPeer) return;
 
-        if (packet.type === 'ping') {
-          curPeer.updatedAt = Date.now();
+        const msgType = packet.t || packet.type;
+
+        if (msgType === 'ping' || msgType === 'p') {
+          curPeer.updatedAt = now;
           ws.send(
             JSON.stringify({
               type: 'pong',
-              sentAt: Number(packet.sentAt) || Date.now(),
+              sentAt: Number(packet.sentAt ?? packet.ts) || now,
               roomId: curPeer.roomId,
-              onlineCount: getPeersInRoom(curPeer.roomId).length + 1,
+              onlineCount: countPeersInRoom(curPeer.roomId),
             })
           );
           return;
         }
 
-        if (packet.type === 'join') {
+        if (msgType === 'join') {
           const prevRoom = curPeer.roomId;
           const nextRoom = sanitizeRoomId(packet.roomId);
           const updatedPeer: PeerState = {
             ...curPeer,
             roomId: nextRoom,
             name: String(packet.name || curPeer.name).slice(0, 24),
-            level: Math.max(1, Number(packet.level) || curPeer.level),
+            level: Math.max(1, Math.min(9999, Math.floor(Number(packet.level) || curPeer.level))),
             title: String(packet.title || curPeer.title).slice(0, 32),
             job: String(packet.job || curPeer.job).slice(0, 20),
-            x: Number.isFinite(Number(packet.x)) ? Number(packet.x) : curPeer.x,
-            y: Number.isFinite(Number(packet.y)) ? Number(packet.y) : curPeer.y,
-            z: Number.isFinite(Number(packet.z)) ? Number(packet.z) : curPeer.z,
-            rotation: Number.isFinite(Number(packet.rotation)) ? Number(packet.rotation) : curPeer.rotation,
-            zone: sanitizeZone(packet.zone),
-            labyrinthFloor: Math.max(1, Number(packet.labyrinthFloor) || 1),
-            infiniteFloor: Math.max(1, Number(packet.infiniteFloor) || 1),
-            hp: Math.max(0, Number(packet.hp) || curPeer.hp),
-            maxHp: Math.max(1, Number(packet.maxHp) || curPeer.maxHp),
-            updatedAt: Date.now(),
+            x: Number.isFinite(Number(packet.x)) ? quantizeCoord(Number(packet.x)) : curPeer.x,
+            y: Number.isFinite(Number(packet.y)) ? quantizeCoord(Number(packet.y)) : curPeer.y,
+            z: Number.isFinite(Number(packet.z)) ? quantizeCoord(Number(packet.z)) : curPeer.z,
+            rotation: Number.isFinite(Number(packet.rotation))
+              ? quantizeRotation(Number(packet.rotation))
+              : curPeer.rotation,
+            zone: decodeZoneCode(packet.zone),
+            labyrinthFloor: Math.max(1, Math.min(999, Math.floor(Number(packet.labyrinthFloor) || 1))),
+            infiniteFloor: Math.max(1, Math.min(9999, Math.floor(Number(packet.infiniteFloor) || 1))),
+            hp: Math.max(0, Math.min(99999999, Math.round(Number(packet.hp) || curPeer.hp))),
+            maxHp: Math.max(1, Math.min(99999999, Math.round(Number(packet.maxHp) || curPeer.maxHp))),
+            updatedAt: now,
           };
           peers.set(peerId, updatedPeer);
 
           if (prevRoom !== nextRoom) {
+            clearPeerFromDirtyQueues(prevRoom, peerId);
             broadcastToRoom(prevRoom, {
               type: 'peer:left',
               peerId,
@@ -762,60 +1977,169 @@ async function startServer() {
             nextRoom,
             {
               type: 'peer:joined',
-              peer: updatedPeer,
+              peer: serializePeerForWire(updatedPeer),
             },
             peerId
           );
           return;
         }
 
-        if (packet.type === 'sync') {
+        // Compact delta sync (`t: 's'`) AND backwards-compatible legacy `type: 'sync'`
+        if (msgType === 's' || msgType === 'sync') {
+          const isCompact = msgType === 's';
+          const nextName =
+            (isCompact ? packet.n : packet.name) !== undefined
+              ? String(isCompact ? packet.n : packet.name).slice(0, 24) || curPeer.name
+              : curPeer.name;
+          const rawLevel = isCompact ? packet.lv : packet.level;
+          const nextLevel =
+            rawLevel !== undefined && Number.isFinite(Number(rawLevel))
+              ? Math.max(1, Math.min(9999, Math.floor(Number(rawLevel))))
+              : curPeer.level;
+          const rawTitle = isCompact ? packet.ti : packet.title;
+          const nextTitle =
+            rawTitle !== undefined ? String(rawTitle).slice(0, 32) : curPeer.title;
+          const rawJob = isCompact ? packet.j : packet.job;
+          const nextJob =
+            rawJob !== undefined ? String(rawJob).slice(0, 20) || curPeer.job : curPeer.job;
+          const rawX = packet.x;
+          const rawY = packet.y;
+          const rawZ = packet.z;
+          const rawRot = isCompact ? packet.r : packet.rotation;
+          const nextX =
+            rawX !== undefined && Number.isFinite(Number(rawX))
+              ? quantizeCoord(Number(rawX))
+              : curPeer.x;
+          const nextY =
+            rawY !== undefined && Number.isFinite(Number(rawY))
+              ? quantizeCoord(Number(rawY))
+              : curPeer.y;
+          const nextZ =
+            rawZ !== undefined && Number.isFinite(Number(rawZ))
+              ? quantizeCoord(Number(rawZ))
+              : curPeer.z;
+          const nextRot =
+            rawRot !== undefined && Number.isFinite(Number(rawRot))
+              ? quantizeRotation(Number(rawRot))
+              : curPeer.rotation;
+          const rawZone = isCompact ? packet.zn : packet.zone;
+          const nextZone = rawZone !== undefined ? decodeZoneCode(rawZone) : curPeer.zone;
+          const rawLabFloor = isCompact ? packet.lf : packet.labyrinthFloor;
+          const nextLabFloor =
+            rawLabFloor !== undefined && Number.isFinite(Number(rawLabFloor))
+              ? Math.max(1, Math.min(999, Math.floor(Number(rawLabFloor))))
+              : curPeer.labyrinthFloor;
+          const rawInfFloor = isCompact ? packet.if : packet.infiniteFloor;
+          const nextInfFloor =
+            rawInfFloor !== undefined && Number.isFinite(Number(rawInfFloor))
+              ? Math.max(1, Math.min(9999, Math.floor(Number(rawInfFloor))))
+              : curPeer.infiniteFloor;
+          const rawHp = packet.hp;
+          const nextHp =
+            rawHp !== undefined && Number.isFinite(Number(rawHp))
+              ? Math.max(0, Math.min(99999999, Math.round(Number(rawHp))))
+              : curPeer.hp;
+          const rawMaxHp = isCompact ? packet.mhp : packet.maxHp;
+          const nextMaxHp =
+            rawMaxHp !== undefined && Number.isFinite(Number(rawMaxHp))
+              ? Math.max(1, Math.min(99999999, Math.round(Number(rawMaxHp))))
+              : curPeer.maxHp;
+
+          const moved =
+            nextX !== curPeer.x ||
+            nextY !== curPeer.y ||
+            nextZ !== curPeer.z ||
+            nextRot !== curPeer.rotation;
+
+          const metaPatch: CompactPeerMetaPatch = { id: peerId };
+          let hasMetaChange = false;
+          if (nextName !== curPeer.name) {
+            metaPatch.n = nextName;
+            hasMetaChange = true;
+          }
+          if (nextLevel !== curPeer.level) {
+            metaPatch.lv = nextLevel;
+            hasMetaChange = true;
+          }
+          if (nextTitle !== curPeer.title) {
+            metaPatch.ti = nextTitle;
+            hasMetaChange = true;
+          }
+          if (nextJob !== curPeer.job) {
+            metaPatch.j = nextJob;
+            hasMetaChange = true;
+          }
+          if (nextZone !== curPeer.zone) {
+            metaPatch.zn = encodeZoneCode(nextZone);
+            hasMetaChange = true;
+          }
+          if (nextLabFloor !== curPeer.labyrinthFloor) {
+            metaPatch.lf = nextLabFloor;
+            hasMetaChange = true;
+          }
+          if (nextInfFloor !== curPeer.infiniteFloor) {
+            metaPatch.if = nextInfFloor;
+            hasMetaChange = true;
+          }
+          if (nextHp !== curPeer.hp) {
+            metaPatch.hp = nextHp;
+            hasMetaChange = true;
+          }
+          if (nextMaxHp !== curPeer.maxHp) {
+            metaPatch.mhp = nextMaxHp;
+            hasMetaChange = true;
+          }
+
           const updatedPeer: PeerState = {
             ...curPeer,
-            name: String(packet.name || curPeer.name).slice(0, 24),
-            level: Math.max(1, Number(packet.level) || curPeer.level),
-            title: String(packet.title || curPeer.title).slice(0, 32),
-            job: String(packet.job || curPeer.job).slice(0, 20),
-            x: Number.isFinite(Number(packet.x)) ? Number(packet.x) : curPeer.x,
-            y: Number.isFinite(Number(packet.y)) ? Number(packet.y) : curPeer.y,
-            z: Number.isFinite(Number(packet.z)) ? Number(packet.z) : curPeer.z,
-            rotation: Number.isFinite(Number(packet.rotation)) ? Number(packet.rotation) : curPeer.rotation,
-            zone: packet.zone ? sanitizeZone(packet.zone) : curPeer.zone,
-            labyrinthFloor: Number(packet.labyrinthFloor) || curPeer.labyrinthFloor,
-            infiniteFloor: Number(packet.infiniteFloor) || curPeer.infiniteFloor,
-            hp: packet.hp !== undefined ? Math.max(0, Number(packet.hp) || 0) : curPeer.hp,
-            maxHp: packet.maxHp !== undefined ? Math.max(1, Number(packet.maxHp) || 500) : curPeer.maxHp,
-            updatedAt: Date.now(),
+            name: nextName,
+            level: nextLevel,
+            title: nextTitle,
+            job: nextJob,
+            x: nextX,
+            y: nextY,
+            z: nextZ,
+            rotation: nextRot,
+            zone: nextZone,
+            labyrinthFloor: nextLabFloor,
+            infiniteFloor: nextInfFloor,
+            hp: nextHp,
+            maxHp: nextMaxHp,
+            updatedAt: now,
           };
           peers.set(peerId, updatedPeer);
 
-          broadcastToRoom(
-            curPeer.roomId,
-            {
-              type: 'peer:update',
-              peer: updatedPeer,
-            },
-            peerId
-          );
-        } else if (packet.type === 'action') {
-          curPeer.updatedAt = Date.now();
-          broadcastToRoom(
-            curPeer.roomId,
-            {
-              type: 'peer:action',
-              peerId,
-              name: curPeer.name,
-              x: Number(packet.x) || curPeer.x,
-              y: Number(packet.y) || curPeer.y,
-              z: Number(packet.z) || curPeer.z,
-              colorHex: Number(packet.colorHex) || 0x38bdf8,
-              radius: Math.min(18, Math.max(2, Number(packet.radius) || 5)),
-              skillName: String(packet.skillName || '').slice(0, 32),
-            },
-            peerId
-          );
-        } else if (packet.type === 'emote') {
-          curPeer.updatedAt = Date.now();
+          if (moved || nextZone !== curPeer.zone || nextLabFloor !== curPeer.labyrinthFloor) {
+            queuePeerDirtyMove(curPeer.roomId, peerId);
+          }
+          if (hasMetaChange) {
+            queuePeerDirtyMeta(curPeer.roomId, peerId, metaPatch);
+          }
+        } else if (msgType === 'action') {
+          curPeer.updatedAt = now;
+          const ax = Number.isFinite(Number(packet.x)) ? quantizeCoord(Number(packet.x)) : curPeer.x;
+          const ay = Number.isFinite(Number(packet.y)) ? quantizeCoord(Number(packet.y)) : curPeer.y;
+          const az = Number.isFinite(Number(packet.z)) ? quantizeCoord(Number(packet.z)) : curPeer.z;
+          const payload = JSON.stringify({
+            type: 'peer:action',
+            peerId,
+            x: ax,
+            y: ay,
+            z: az,
+            colorHex: Number(packet.colorHex) || 0x38bdf8,
+            radius: Math.min(18, Math.max(2, Math.round((Number(packet.radius) || 5) * 10) / 10)),
+          });
+          // Interest-filter skill VFX by zone, labyrinth floor, and spatial proximity
+          peers.forEach((recipient) => {
+            if (recipient.roomId !== curPeer.roomId || recipient.id === peerId) return;
+            if (!shouldSendActionToRecipient(curPeer, recipient, ax, az)) return;
+            const sock = peerSockets.get(recipient.id);
+            if (sock && sock.readyState === WebSocket.OPEN) {
+              sock.send(payload);
+            }
+          });
+        } else if (msgType === 'emote') {
+          curPeer.updatedAt = now;
           broadcastToRoom(
             curPeer.roomId,
             {
@@ -827,15 +2151,15 @@ async function startServer() {
             },
             peerId
           );
-        } else if (packet.type === 'chat') {
-          curPeer.updatedAt = Date.now();
+        } else if (msgType === 'chat') {
+          curPeer.updatedAt = now;
           const text = String(packet.text || '').trim().slice(0, 200);
           if (!text) return;
           broadcastToRoom(
             curPeer.roomId,
             {
               type: 'chat',
-              id: String(packet.id || `chat_${Date.now()}_${peerId}`),
+              id: String(packet.id || `chat_${now}_${peerId}`),
               channel: packet.channel || 'world',
               sender: String(packet.sender || curPeer.name).slice(0, 24),
               text,
@@ -843,23 +2167,23 @@ async function startServer() {
             },
             peerId
           );
-        } else if (packet.type === 'pin') {
-          curPeer.updatedAt = Date.now();
+        } else if (msgType === 'pin') {
+          curPeer.updatedAt = now;
           broadcastToRoom(
             curPeer.roomId,
             {
               type: 'pin',
-              id: String(packet.id || `pin_${Date.now()}`),
+              id: String(packet.id || `pin_${now}`),
               sender: String(packet.sender || curPeer.name).slice(0, 24),
-              x: Number(packet.x) || 0,
-              z: Number(packet.z) || 0,
+              x: quantizeCoord(Number(packet.x) || 0),
+              z: quantizeCoord(Number(packet.z) || 0),
               inLabyrinth: Boolean(packet.inLabyrinth),
-              expiresAt: Number(packet.expiresAt) || Date.now() + 12000,
+              expiresAt: Number(packet.expiresAt) || now + 12000,
             },
             peerId
           );
-        } else if (packet.type === 'coop_boss_hit') {
-          curPeer.updatedAt = Date.now();
+        } else if (msgType === 'coop_boss_hit') {
+          curPeer.updatedAt = now;
           const bossName = String(packet.bossName || 'ボス').slice(0, 48);
           const damage = Math.max(0, Math.min(500000, Math.round(Number(packet.damage) || 0)));
           const maxHp = Math.max(100, Number(packet.maxHp) || 5000);
@@ -877,25 +2201,45 @@ async function startServer() {
             hp: nextHp,
             maxHp: Math.max(maxHp, existing?.maxHp || maxHp),
             isRaidBoss,
-            updatedAt: Date.now(),
+            updatedAt: now,
           };
           roomBossStates.set(curPeer.roomId, nextState);
-          broadcastToRoom(
-            curPeer.roomId,
-            {
-              type: 'boss_sync',
+
+          // Flush immediately on boss defeat; otherwise coalesce rapid hits inside 120ms window
+          if (nextHp === 0) {
+            pendingBossSyncs.delete(curPeer.roomId);
+            broadcastToRoom(
+              curPeer.roomId,
+              {
+                type: 'boss_sync',
+                peerId,
+                attackerName: curPeer.name,
+                bossName,
+                damage,
+                hp: 0,
+                maxHp: nextState.maxHp,
+                isRaidBoss,
+              },
+              peerId
+            );
+          } else {
+            const prevPending = pendingBossSyncs.get(curPeer.roomId);
+            const accumulatedDamage =
+              prevPending && prevPending.bossName === bossName
+                ? prevPending.damage + damage
+                : damage;
+            pendingBossSyncs.set(curPeer.roomId, {
               peerId,
               attackerName: curPeer.name,
               bossName,
-              damage,
+              damage: accumulatedDamage,
               hp: nextState.hp,
               maxHp: nextState.maxHp,
               isRaidBoss,
-            },
-            peerId
-          );
-        } else if (packet.type === 'party_invite') {
-          curPeer.updatedAt = Date.now();
+            });
+          }
+        } else if (msgType === 'party_invite') {
+          curPeer.updatedAt = now;
           const targetId = String(packet.targetPeerId || '');
           const targetSocket = peerSockets.get(targetId);
           const payload = {
@@ -905,14 +2249,14 @@ async function startServer() {
             fromLevel: curPeer.level,
             roomId: curPeer.roomId,
             zone: curPeer.zone,
-            x: curPeer.x,
-            z: curPeer.z,
+            x: quantizeCoord(curPeer.x),
+            z: quantizeCoord(curPeer.z),
           };
           if (targetSocket && targetSocket.readyState === WebSocket.OPEN) {
             targetSocket.send(JSON.stringify(payload));
           }
-        } else if (packet.type === 'coop_callout') {
-          curPeer.updatedAt = Date.now();
+        } else if (msgType === 'coop_callout') {
+          curPeer.updatedAt = now;
           const stampId = String(packet.stampId || 'boss_found').slice(0, 24);
           const label = String(packet.label || '集合！').slice(0, 32);
           const text = String(packet.text || label).slice(0, 140);
@@ -921,15 +2265,15 @@ async function startServer() {
             curPeer.roomId,
             {
               type: 'peer:callout',
-              id: `callout_${Date.now()}_${peerId}`,
+              id: `callout_${now}_${peerId}`,
               peerId,
               sender: String(packet.sender || curPeer.name).slice(0, 24),
               stampId,
               label,
               text,
               includeWarp,
-              x: Number.isFinite(Number(packet.x)) ? Number(packet.x) : curPeer.x,
-              z: Number.isFinite(Number(packet.z)) ? Number(packet.z) : curPeer.z,
+              x: Number.isFinite(Number(packet.x)) ? quantizeCoord(Number(packet.x)) : curPeer.x,
+              z: Number.isFinite(Number(packet.z)) ? quantizeCoord(Number(packet.z)) : curPeer.z,
               zone: sanitizeZone(packet.zone || curPeer.zone),
               labyrinthFloor: Number(packet.labyrinthFloor) || curPeer.labyrinthFloor,
               infiniteFloor: Number(packet.infiniteFloor) || curPeer.infiniteFloor,
@@ -942,6 +2286,9 @@ async function startServer() {
 
     ws.on('close', () => {
       const leaving = peers.get(peerId);
+      if (leaving) {
+        clearPeerFromDirtyQueues(leaving.roomId, peerId);
+      }
       peers.delete(peerId);
       peerSockets.delete(peerId);
       if (leaving) {

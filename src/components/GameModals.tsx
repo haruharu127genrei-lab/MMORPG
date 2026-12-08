@@ -273,6 +273,9 @@ interface GameModalsProps {
   onResetJournal: () => void;
   onBuyCasinoCoins: (coinAmount: number) => void;
   onSellCasinoCoins: (coinAmount: number) => void;
+  onDeductCoinsForKaroPay?: (coinAmount: number, cashoutId: string, karopayDollars: number) => void;
+  onClaimCashoutRefund?: (cashoutId: string, coinAmount: number) => void;
+  cashoutEnabled?: boolean;
   onPlayCasinoSlot: (betCoins: number) => {
     success: boolean;
     reels: [CasinoSlotSymbol, CasinoSlotSymbol, CasinoSlotSymbol];
@@ -446,6 +449,9 @@ const GameModalsInner: React.FC<GameModalsProps> = ({
   onResetJournal,
   onBuyCasinoCoins,
   onSellCasinoCoins,
+  onDeductCoinsForKaroPay,
+  onClaimCashoutRefund,
+  cashoutEnabled,
   onPlayCasinoSlot,
   onPlayCasinoHighLow,
   onPlayCasinoRoulette,
@@ -5045,6 +5051,9 @@ const GameModalsInner: React.FC<GameModalsProps> = ({
           onClose={onCloseModal}
           onBuyCoins={onBuyCasinoCoins}
           onSellCoins={onSellCasinoCoins}
+          onDeductCoinsForKaroPay={onDeductCoinsForKaroPay}
+          onClaimCashoutRefund={onClaimCashoutRefund}
+          cashoutEnabled={cashoutEnabled}
           onPlaySlot={onPlayCasinoSlot}
           onPlayHighLow={onPlayCasinoHighLow}
           onPlayRoulette={onPlayCasinoRoulette}
