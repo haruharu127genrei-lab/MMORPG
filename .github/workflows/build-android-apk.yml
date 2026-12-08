@@ -22,7 +22,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'npm'
 
       - name: Setup Java 21 for Android Gradle
         uses: actions/setup-java@v4
@@ -35,7 +34,11 @@ jobs:
 
       - name: Install dependencies and build web bundle
         run: |
-          npm ci
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
           npm run build
 
       - name: Add Capacitor Android wrapper
