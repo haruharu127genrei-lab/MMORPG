@@ -39,7 +39,6 @@ jobs:
 
       - name: Generate temporary keystore
         run: |
-          rm -f android.keystore
           keytool -genkey -v -keystore android.keystore -alias android \
             -keyalg RSA -keysize 2048 -validity 10000 \
             -storepass androidpass -keypass androidpass \
@@ -59,24 +58,27 @@ jobs:
           trap "kill $ICON_PID 2>/dev/null || true" EXIT
           for i in $(seq 1 20); do curl -sf http://127.0.0.1:8787/pwa-512x512.png >/dev/null && break; sleep 0.5; done
 
-          node -e "const f=require('fs'),m=JSON.parse(f.readFileSync('twa-manifest.json','utf8'));m.iconUrl='http://127.0.0.1:8787/pwa-512x512.png';m.maskableIconUrl='http://127.0.0.1:8787/pwa-maskable-512x512.png';m.webManifestUrl='http://127.0.0.1:8787/manifest.json';f.writeFileSync('twa-manifest.json',JSON.stringify(m,null,2));"
+          node -e "const f=require('fs'),m=JSON.parse(f.readFileSync('twa-manifest.json','utf8'));Object.assign(m,{iconUrl:'http://127.0.0.1:8787/pwa-512x512.png',maskableIconUrl:'http://127.0.0.1:8787/pwa-maskable-512x512.png',webManifestUrl:'http://127.0.0.1:8787/manifest.json',navigationColorDark:m.navigationColorDark||'#0a1024',navigationDividerColor:m.navigationDividerColor||'#0c142e',navigationDividerColorDark:m.navigationDividerColorDark||'#0c142e',splashScreenFadeOutDuration:m.splashScreenFadeOutDuration??300,enableNotifications:m.enableNotifications??false,features:m.features||{},alphaDependencies:m.alphaDependencies||{enabled:false},enableSiteSettingsShortcut:m.enableSiteSettingsShortcut??true,isChromeOSOnly:m.isChromeOSOnly??false,isMetaQuest:m.isMetaQuest??false,shortcuts:m.shortcuts||[],fingerprints:m.fingerprints||[],generatorApp:m.generatorApp||'bubblewrap-cli'});f.writeFileSync('twa-manifest.json',JSON.stringify(m,null,2));"
 
           bubblewrap update --skipVersionUpgrade
+          chmod +x ./gradlew
+          printf 'sdk.dir=%s\n' "$SDK_DIR" > local.properties
 
-          if ! bubblewrap build --skipPwaValidation; then
-            echo "Falling back to direct Gradle release build and apksigner..."
-            chmod +x ./gradlew
-            ./gradlew assembleRelease
-            BT_DIR=$(ls -d "$SDK_DIR"/build-tools/* | sort -V | tail -n 1)
-            UNSIGNED_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
-            if [ ! -f "$UNSIGNED_APK" ]; then
-              UNSIGNED_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
-            fi
-            "$BT_DIR/zipalign" -f -p 4 "$UNSIGNED_APK" app-release-aligned.apk
-            "$BT_DIR/apksigner" sign --ks android.keystore --ks-key-alias android \
-              --ks-pass pass:androidpass --key-pass pass:androidpass \
-              --out app-release-signed.apk app-release-aligned.apk
+          COMPILE_SDK=$(grep -oE 'compileSdk(Version)?[[:space:]]+[0-9]+' app/build.gradle | grep -oE '[0-9]+' | head -n 1 || true)
+          if [ -n "$COMPILE_SDK" ] && [ ! -d "$SDK_DIR/platforms/android-$COMPILE_SDK" ]; then
+            yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" "platforms;android-$COMPILE_SDK" "build-tools;${COMPILE_SDK}.0.0" || true
           fi
+
+          ./gradlew assembleRelease --stacktrace
+          BT_DIR=$(ls -d "$SDK_DIR"/build-tools/* | sort -V | tail -n 1)
+          UNSIGNED_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
+          if [ ! -f "$UNSIGNED_APK" ]; then
+            UNSIGNED_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          fi
+          "$BT_DIR/zipalign" -f -p 4 "$UNSIGNED_APK" app-release-aligned.apk
+          "$BT_DIR/apksigner" sign --ks android.keystore --ks-key-alias android \
+            --ks-pass pass:androidpass --key-pass pass:androidpass \
+            --out app-release-signed.apk app-release-aligned.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
