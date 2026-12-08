@@ -20,7 +20,7 @@ permissions:
 
 jobs:
   build-ipa:
-    runs-on: macos-14
+    runs-on: macos-latest
     env:
       IOS_BUNDLE_ID: app.aetheriaonline.mmorpg
       IOS_APP_NAME: Aetheria Online
@@ -86,6 +86,12 @@ jobs:
         run: |
           mkdir -p build/ipa-output
 
+          if [ -d "ios/App/App.xcworkspace" ]; then
+            XCODE_TARGET=(-workspace ios/App/App.xcworkspace)
+          else
+            XCODE_TARGET=(-project ios/App/App.xcodeproj)
+          fi
+
           if [ -n "$IOS_P12_BASE64" ] && [ -n "$IOS_PROVISIONING_PROFILE_BASE64" ] && [ -n "$IOS_TEAM_ID" ]; then
             echo "Building signed iOS IPA archive..."
             KEYCHAIN_PATH="$RUNNER_TEMP/aetheria-signing.keychain-db"
@@ -113,7 +119,7 @@ jobs:
             /usr/libexec/PlistBuddy -c "Add :provisioningProfiles:${IOS_BUNDLE_ID} string $PROFILE_NAME" "$RUNNER_TEMP/ExportOptions.plist" || true
 
             xcodebuild \
-              -workspace ios/App/App.xcworkspace \
+              "${XCODE_TARGET[@]}" \
               -scheme App \
               -configuration Release \
               -sdk iphoneos \
@@ -133,7 +139,7 @@ jobs:
           else
             echo "Apple signing secrets not configured; building unsigned IPA for AltStore / SideStore / Sideloadly..."
             xcodebuild \
-              -workspace ios/App/App.xcworkspace \
+              "${XCODE_TARGET[@]}" \
               -scheme App \
               -configuration Release \
               -sdk iphoneos \
