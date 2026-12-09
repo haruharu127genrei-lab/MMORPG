@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   Compass,
   RotateCcw,
   Shield,
@@ -33,6 +34,7 @@ interface AstralConstellationModalProps {
   initialTab?: 'constellation' | 'treasure';
   compassInfo: TreasureCompassInfo | null;
   onClose: () => void;
+  onBackToMenu?: () => void;
   onUpgradeNode: (nodeId: string) => void;
   onRespec: () => void;
   onStartHunt: (rarity: TreasureMapRarity) => void;
@@ -53,6 +55,7 @@ export const AstralConstellationModal: React.FC<AstralConstellationModalProps> =
   initialTab = 'constellation',
   compassInfo,
   onClose,
+  onBackToMenu,
   onUpgradeNode,
   onRespec,
   onStartHunt,
@@ -164,6 +167,17 @@ export const AstralConstellationModal: React.FC<AstralConstellationModalProps> =
                 <span>古地図トレジャーハント</span>
               </button>
             </div>
+
+            {onBackToMenu && (
+              <button
+                type="button"
+                onClick={onBackToMenu}
+                className="flex h-9 px-3 items-center justify-center gap-1.5 rounded-lg border border-amber-400/50 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20 text-xs font-bold transition-colors cursor-pointer shrink-0"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                <span>戻る</span>
+              </button>
+            )}
 
             <button
               type="button"

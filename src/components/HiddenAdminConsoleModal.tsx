@@ -1,6 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { auth, googleAuthProvider, signInWithPopup } from '../lib/firebase';
 import type { BillingOrderRecord, CasinoCashoutRequest } from '../game/billing';
+import {
+  ServerCompensationRecord,
+  formatPresentRewardSummary,
+} from '../game/loginBonusAndPresents';
 
 interface AdminOverviewData {
   actor: string;
@@ -10,6 +14,7 @@ interface AdminOverviewData {
     portalUrl: string;
   };
   onlinePlayers: number;
+  onlinePlayerNames?: string[];
   roomCounts: Record<string, number>;
   billingSummary: {
     totalOrders: number;
@@ -37,6 +42,7 @@ interface AdminOverviewData {
   };
   recentOrders: BillingOrderRecord[];
   cashouts: CasinoCashoutRequest[];
+  compensations?: ServerCompensationRecord[];
   auditLog: Array<{
     id: string;
     timestamp: string;
@@ -69,12 +75,27 @@ export const HiddenAdminConsoleModal: React.FC<HiddenAdminConsoleModalProps> = (
   const [loading, setLoading] = useState(false);
 
   const [overview, setOverview] = useState<AdminOverviewData | null>(null);
-  const [tab, setTab] = useState<'cashouts' | 'orders' | 'ops' | 'audit'>('cashouts');
+  const [tab, setTab] = useState<'compensations' | 'cashouts' | 'orders' | 'ops' | 'audit'>('compensations');
   const [transferInputs, setTransferInputs] = useState<Record<string, string>>({});
   const [noteInputs, setNoteInputs] = useState<Record<string, string>>({});
   const [announcementDraft, setAnnouncementDraft] = useState('');
   const [cashoutEnabledDraft, setCashoutEnabledDraft] = useState(true);
   const [feedback, setFeedback] = useState<string | null>(null);
+
+  // Operator Compensation Dispatch Form State
+  const [compScope, setCompScope] = useState<'all' | 'individual'>('all');
+  const [compTargetName, setCompTargetName] = useState('');
+  const [compTargetUid, setCompTargetUid] = useState('');
+  const [compTitle, setCompTitle] = useState('');
+  const [compMessage, setCompMessage] = useState('');
+  const [compGold, setCompGold] = useState('500');
+  const [compStones, setCompStones] = useState('5');
+  const [compShards, setCompShards] = useState('0');
+  const [compCasinoCoins, setCompCasinoCoins] = useState('0');
+  const [compGuildMedals, setCompGuildMedals] = useState('0');
+  const [compHiPotions, setCompHiPotions] = useState('0');
+  const [compExpiresDays, setCompExpiresDays] = useState('30');
+  const [compSubmitting, setCompSubmitting] = useState(false);
 
   const fetchOverview = useCallback(async (token: string) => {
     setLoading(true);
@@ -262,7 +283,78 @@ export const HiddenAdminConsoleModal: React.FC<HiddenAdminConsoleModalProps> = (
       setFeedback(`エラー: ${data?.error || 'KaroPay照会に失敗しました'}`);
       return;
     }
-    setFeedback(`✅ 注文 ${orderId} の最新ステータス: ${data.order.status}`);
+    setFeedback(`注文 ${orderId} の最新ステータス: ${data.order.status}`);
+    await fetchOverview(adminToken);
+  };
+
+  const handleSendCompensation = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adminToken || compSubmitting) return;
+    setFeedback(null);
+    setCompSubmitting(true);
+    try {
+      const hiPotionQty = Math.max(0, Math.floor(Number(compHiPotions) || 0));
+      const res = await fetch('/api/admin/compensations', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          scope: compScope,
+          targetPlayerName: compScope === 'individual' ? compTargetName.trim() : null,
+          targetPlayerUid: compScope === 'individual' ? compTargetUid.trim() : null,
+          title: compTitle.trim(),
+          message: compMessage.trim(),
+          expiresInDays: Number(compExpiresDays) > 0 ? Number(compExpiresDays) : null,
+          rewards: {
+            gold: Math.max(0, Math.floor(Number(compGold) || 0)),
+            stones: Math.max(0, Math.floor(Number(compStones) || 0)),
+            equipShards: Math.max(0, Math.floor(Number(compShards) || 0)),
+            casinoCoins: Math.max(0, Math.floor(Number(compCasinoCoins) || 0)),
+            guildMedals: Math.max(0, Math.floor(Number(compGuildMedals) || 0)),
+            combatItems: hiPotionQty > 0 ? { item_hi_potion: hiPotionQty } : undefined,
+          },
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) {
+        setFeedback(`エラー: ${data?.error || '補填の配布に失敗しました'}`);
+        return;
+      }
+      setFeedback(
+        compScope === 'all'
+          ? `全員宛に補填「${data.compensation.title}」を配布しました（プレゼントBOXへ反映）。`
+          : `個人（${data.compensation.targetPlayerName || data.compensation.targetPlayerUid}）宛に補填「${data.compensation.title}」を配布しました。`
+      );
+      setCompTitle('');
+      setCompMessage('');
+      if (compScope === 'individual') {
+        setCompTargetName('');
+        setCompTargetUid('');
+      }
+      onOpsConfigUpdated?.();
+      await fetchOverview(adminToken);
+    } catch {
+      setFeedback('エラー: 補填送信中に通信エラーが発生しました。');
+    } finally {
+      setCompSubmitting(false);
+    }
+  };
+
+  const handleRevokeCompensation = async (compId: string) => {
+    if (!adminToken) return;
+    setFeedback(null);
+    const res = await fetch(`/api/admin/compensations/${encodeURIComponent(compId)}/revoke`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.ok) {
+      setFeedback(`エラー: ${data?.error || '補填の取消に失敗しました'}`);
+      return;
+    }
+    setFeedback(`補填 ${compId} を配布取消にしました。`);
     await fetchOverview(adminToken);
   };
 
@@ -438,6 +530,10 @@ export const HiddenAdminConsoleModal: React.FC<HiddenAdminConsoleModalProps> = (
             <div className="flex flex-wrap items-center gap-2 border-b border-slate-800 pb-2">
               {(
                 [
+                  {
+                    id: 'compensations',
+                    label: `補填配布 (${(overview.compensations || []).filter((c) => !c.revoked).length})`,
+                  },
                   { id: 'cashouts', label: `カジノ→KaroPay換金 (${overview.cashoutSummary.pendingCount})` },
                   { id: 'orders', label: `課金注文 (${overview.recentOrders.length})` },
                   { id: 'ops', label: 'お知らせ＆運用設定' },
@@ -448,7 +544,7 @@ export const HiddenAdminConsoleModal: React.FC<HiddenAdminConsoleModalProps> = (
                   key={t.id}
                   type="button"
                   onClick={() => setTab(t.id)}
-                  className={`min-h-[40px] px-3 rounded-lg border text-xs font-extrabold ${
+                  className={`min-h-[40px] px-3 rounded-lg border text-xs font-extrabold cursor-pointer ${
                     tab === t.id
                       ? 'border-rose-400 bg-rose-500/20 text-rose-200'
                       : 'border-slate-800 bg-slate-900 text-slate-300'
@@ -460,11 +556,266 @@ export const HiddenAdminConsoleModal: React.FC<HiddenAdminConsoleModalProps> = (
               <button
                 type="button"
                 onClick={() => adminToken && fetchOverview(adminToken)}
-                className="ml-auto min-h-[40px] px-3 rounded-lg border border-slate-700 bg-slate-900 text-xs font-bold text-slate-200"
+                className="ml-auto min-h-[40px] px-3 rounded-lg border border-slate-700 bg-slate-900 text-xs font-bold text-slate-200 cursor-pointer"
               >
                 再読込
               </button>
             </div>
+
+            {/* Tab 0: Operator Compensation Dispatch (All / Individual -> Present Box) */}
+            {tab === 'compensations' && (
+              <div className="space-y-4">
+                <form
+                  onSubmit={handleSendCompensation}
+                  className="rounded-xl border border-slate-800 bg-slate-900 p-4 space-y-3 text-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-sm font-extrabold text-amber-300">
+                      運営補填を送信する（対象プレイヤーのプレゼントBOXへ届きます）
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCompTitle('臨時メンテナンスのお詫び');
+                          setCompMessage('臨時メンテナンスにご協力いただきありがとうございました。お詫びをお受け取りください。');
+                          setCompGold('500');
+                          setCompStones('5');
+                          setCompShards('10');
+                          setCompCasinoCoins('0');
+                          setCompGuildMedals('0');
+                          setCompHiPotions('3');
+                        }}
+                        className="min-h-[34px] px-2.5 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 text-slate-200 font-bold cursor-pointer"
+                      >
+                        メンテお詫び雛形
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCompTitle('不具合修正の補填について');
+                          setCompMessage('ご不便をおかけいたしました。補填アイテムをプレゼントBOXへお送りしました。');
+                          setCompGold('1000');
+                          setCompStones('10');
+                          setCompShards('15');
+                          setCompCasinoCoins('300');
+                          setCompGuildMedals('3');
+                          setCompHiPotions('5');
+                        }}
+                        className="min-h-[34px] px-2.5 rounded-lg border border-slate-700 bg-slate-950 hover:bg-slate-800 text-slate-200 font-bold cursor-pointer"
+                      >
+                        不具合補填雛形
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Scope Selector: All vs Individual */}
+                  <div className="flex items-center gap-2">
+                    <span className="font-bold text-slate-300">配布対象:</span>
+                    <button
+                      type="button"
+                      data-testid="admin-comp-scope-all"
+                      onClick={() => setCompScope('all')}
+                      className={`min-h-[38px] px-3.5 rounded-lg border font-extrabold cursor-pointer ${
+                        compScope === 'all'
+                          ? 'border-amber-300 bg-amber-400 text-slate-950'
+                          : 'border-slate-700 bg-slate-950 text-slate-300'
+                      }`}
+                    >
+                      全員に配布
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="admin-comp-scope-individual"
+                      onClick={() => setCompScope('individual')}
+                      className={`min-h-[38px] px-3.5 rounded-lg border font-extrabold cursor-pointer ${
+                        compScope === 'individual'
+                          ? 'border-sky-300 bg-sky-400 text-slate-950'
+                          : 'border-slate-700 bg-slate-950 text-slate-300'
+                      }`}
+                    >
+                      個人を指定して配布
+                    </button>
+                  </div>
+
+                  {compScope === 'individual' && (
+                    <div className="space-y-2 rounded-lg border border-sky-500/35 bg-slate-950/70 p-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div>
+                          <label className="block font-bold text-sky-200 mb-1">
+                            対象プレイヤー名（大文字小文字区別なし）
+                          </label>
+                          <input
+                            type="text"
+                            value={compTargetName}
+                            onChange={(e) => setCompTargetName(e.target.value)}
+                            placeholder="例: アーク"
+                            className="w-full min-h-[40px] px-3 rounded-lg border border-slate-700 bg-slate-950 text-sm text-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block font-bold text-slate-300 mb-1">
+                            対象Google UID（任意・確実指定用）
+                          </label>
+                          <input
+                            type="text"
+                            value={compTargetUid}
+                            onChange={(e) => setCompTargetUid(e.target.value)}
+                            placeholder="任意"
+                            className="w-full min-h-[40px] px-3 rounded-lg border border-slate-700 bg-slate-950 text-sm text-white"
+                          />
+                        </div>
+                      </div>
+                      {overview.onlinePlayerNames && overview.onlinePlayerNames.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                          <span className="text-[11px] text-slate-400">オンライン中から選択:</span>
+                          {overview.onlinePlayerNames.map((pName) => (
+                            <button
+                              key={pName}
+                              type="button"
+                              onClick={() => setCompTargetName(pName)}
+                              className="min-h-[30px] px-2.5 rounded border border-sky-500/40 bg-sky-950/50 hover:bg-sky-900/60 text-sky-200 text-[11px] font-bold cursor-pointer"
+                            >
+                              {pName}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <div className="sm:col-span-2">
+                      <label className="block font-bold text-slate-200 mb-1">補填タイトル</label>
+                      <input
+                        type="text"
+                        required
+                        maxLength={80}
+                        value={compTitle}
+                        onChange={(e) => setCompTitle(e.target.value)}
+                        placeholder="例: 臨時メンテナンスのお詫び"
+                        className="w-full min-h-[40px] px-3 rounded-lg border border-slate-700 bg-slate-950 text-sm text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-200 mb-1">受取期限（日数・0で無期限）</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={365}
+                        value={compExpiresDays}
+                        onChange={(e) => setCompExpiresDays(e.target.value)}
+                        className="w-full min-h-[40px] px-3 rounded-lg border border-slate-700 bg-slate-950 text-sm text-white tabular-nums"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-slate-200 mb-1">メッセージ</label>
+                    <input
+                      type="text"
+                      maxLength={300}
+                      value={compMessage}
+                      onChange={(e) => setCompMessage(e.target.value)}
+                      placeholder="例: ご迷惑をおかけしたお詫びとして、以下のアイテムをお送りいたします。"
+                      className="w-full min-h-[40px] px-3 rounded-lg border border-slate-700 bg-slate-950 text-sm text-white"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+                    {[
+                      { label: 'ゴールド (G)', val: compGold, set: setCompGold },
+                      { label: '強化魔石', val: compStones, set: setCompStones },
+                      { label: '装備結晶', val: compShards, set: setCompShards },
+                      { label: 'カジノコイン', val: compCasinoCoins, set: setCompCasinoCoins },
+                      { label: 'ギルド勲章', val: compGuildMedals, set: setCompGuildMedals },
+                      { label: 'ハイポーション', val: compHiPotions, set: setCompHiPotions },
+                    ].map((field) => (
+                      <div key={field.label}>
+                        <label className="block font-bold text-slate-300 mb-1">{field.label}</label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={field.val}
+                          onChange={(e) => field.set(e.target.value)}
+                          className="w-full min-h-[38px] px-2.5 rounded-lg border border-slate-700 bg-slate-950 text-sm text-white tabular-nums"
+                        />
+                      </div>
+                    ))}
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={compSubmitting}
+                    data-testid="admin-send-compensation-btn"
+                    className="min-h-[44px] px-5 rounded-xl bg-rose-500 hover:bg-rose-400 disabled:opacity-50 text-white font-extrabold text-sm cursor-pointer"
+                  >
+                    {compSubmitting
+                      ? '送信中...'
+                      : compScope === 'all'
+                      ? '全プレイヤーへ補填を配布する'
+                      : '指定プレイヤーへ個別補填を配布する'}
+                  </button>
+                </form>
+
+                {/* Sent Compensation History */}
+                <div className="space-y-2">
+                  <div className="text-xs font-extrabold text-slate-300">
+                    配布済み補填履歴
+                  </div>
+                  {(overview.compensations || []).length === 0 ? (
+                    <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5 text-center text-xs text-slate-400">
+                      まだ配布した補填はありません。
+                    </div>
+                  ) : (
+                    (overview.compensations || []).map((comp) => (
+                      <div
+                        key={comp.id}
+                        className={`rounded-xl border p-3 flex flex-wrap items-center justify-between gap-2 text-xs ${
+                          comp.revoked
+                            ? 'border-slate-800 bg-slate-900/50 opacity-60'
+                            : 'border-slate-800 bg-slate-900'
+                        }`}
+                      >
+                        <div className="space-y-0.5 min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span
+                              className={`font-extrabold ${
+                                comp.scope === 'all' ? 'text-amber-300' : 'text-sky-300'
+                              }`}
+                            >
+                              {comp.scope === 'all'
+                                ? '全員配布'
+                                : `個人: ${comp.targetPlayerName || comp.targetPlayerUid || '-'}`}
+                            </span>
+                            <span className="font-bold text-white">{comp.title}</span>
+                            {comp.revoked && (
+                              <span className="text-rose-300 font-bold">（取消済）</span>
+                            )}
+                          </div>
+                          <div className="text-amber-200 font-bold tabular-nums">
+                            {formatPresentRewardSummary(comp.rewards)}
+                          </div>
+                          <div className="text-[11px] text-slate-400 font-mono">
+                            {comp.id} · {comp.createdAt.slice(0, 19).replace('T', ' ')}
+                          </div>
+                        </div>
+
+                        {!comp.revoked && (
+                          <button
+                            type="button"
+                            onClick={() => handleRevokeCompensation(comp.id)}
+                            className="min-h-[36px] px-3 rounded-lg border border-rose-500/50 bg-rose-950/50 hover:bg-rose-900/60 text-rose-200 font-bold cursor-pointer"
+                          >
+                            配布取消
+                          </button>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
 
             {/* Tab 1: Casino -> KaroPay Cashouts */}
             {tab === 'cashouts' && (

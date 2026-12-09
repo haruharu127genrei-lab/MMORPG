@@ -266,6 +266,37 @@ export function sanitizePlayerState(raw: unknown): PlayerState {
       }
     : null;
 
+  const rawLinkedGoogle =
+    src.linkedGoogleAccount && typeof src.linkedGoogleAccount === 'object'
+      ? (src.linkedGoogleAccount as Record<string, unknown>)
+      : null;
+  const sanitizedLinkedGoogle =
+    rawLinkedGoogle &&
+    typeof rawLinkedGoogle.uid === 'string' &&
+    rawLinkedGoogle.uid.trim().length > 0
+      ? {
+          uid: rawLinkedGoogle.uid.trim().slice(0, 128),
+          email:
+            typeof rawLinkedGoogle.email === 'string' && rawLinkedGoogle.email.trim().length > 0
+              ? rawLinkedGoogle.email.trim().slice(0, 160)
+              : null,
+          displayName:
+            typeof rawLinkedGoogle.displayName === 'string' &&
+            rawLinkedGoogle.displayName.trim().length > 0
+              ? rawLinkedGoogle.displayName.trim().slice(0, 80)
+              : null,
+          linkedAt:
+            typeof rawLinkedGoogle.linkedAt === 'string'
+              ? rawLinkedGoogle.linkedAt.slice(0, 40)
+              : new Date().toISOString(),
+          lastLoginAt:
+            typeof rawLinkedGoogle.lastLoginAt === 'string'
+              ? rawLinkedGoogle.lastLoginAt.slice(0, 40)
+              : new Date().toISOString(),
+          loginCount: safeFiniteInt(rawLinkedGoogle.loginCount, 1, 1, 999_999),
+        }
+      : null;
+
   const candidate: PlayerState = {
     ...base,
     ...(src as Partial<PlayerState>),
@@ -273,6 +304,8 @@ export function sanitizePlayerState(raw: unknown): PlayerState {
       typeof src.name === 'string' && src.name.trim().length > 0
         ? src.name.trim().slice(0, 32)
         : base.name,
+    nameRegistered: Boolean(src.nameRegistered),
+    linkedGoogleAccount: sanitizedLinkedGoogle,
     level: safeFiniteInt(src.level, base.level, 1, 9999),
     job:
       typeof src.job === 'string' && src.job.trim().length > 0
@@ -320,6 +353,106 @@ export function sanitizePlayerState(raw: unknown): PlayerState {
     casinoTotalWonCoins: safeFiniteInt(src.casinoTotalWonCoins, 0, 0, 999_999_999),
     claimedOrderIds: sanitizeStringArray(src.claimedOrderIds, 500),
     refundedCashoutIds: sanitizeStringArray(src.refundedCashoutIds, 500),
+    claimedCompensationIds: sanitizeStringArray(src.claimedCompensationIds, 500),
+    loginBonusState:
+      src.loginBonusState && typeof src.loginBonusState === 'object'
+        ? {
+            lastDailyDateKey:
+              typeof (src.loginBonusState as Record<string, unknown>).lastDailyDateKey === 'string'
+                ? String((src.loginBonusState as Record<string, unknown>).lastDailyDateKey).slice(0, 20)
+                : null,
+            dailyStreak: safeFiniteInt(
+              (src.loginBonusState as Record<string, unknown>).dailyStreak,
+              0,
+              0,
+              99_999
+            ),
+            totalLoginDays: safeFiniteInt(
+              (src.loginBonusState as Record<string, unknown>).totalLoginDays,
+              0,
+              0,
+              99_999
+            ),
+            lastDailyRouletteSlotId:
+              typeof (src.loginBonusState as Record<string, unknown>).lastDailyRouletteSlotId ===
+              'string'
+                ? String(
+                    (src.loginBonusState as Record<string, unknown>).lastDailyRouletteSlotId
+                  ).slice(0, 60)
+                : null,
+            beginnerDaysDelivered: safeFiniteInt(
+              (src.loginBonusState as Record<string, unknown>).beginnerDaysDelivered,
+              0,
+              0,
+              7
+            ),
+            lastBeginnerDateKey:
+              typeof (src.loginBonusState as Record<string, unknown>).lastBeginnerDateKey ===
+              'string'
+                ? String((src.loginBonusState as Record<string, unknown>).lastBeginnerDateKey).slice(
+                    0,
+                    20
+                  )
+                : null,
+            beginnerCompleted: Boolean(
+              (src.loginBonusState as Record<string, unknown>).beginnerCompleted
+            ),
+          }
+        : null,
+    presentBoxItems: Array.isArray(src.presentBoxItems)
+      ? src.presentBoxItems
+          .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+          .slice(0, 120)
+          .map((item) => {
+            const rawCat = String(item.category || 'system');
+            const category = (
+              rawCat === 'daily_login' ||
+              rawCat === 'beginner_login' ||
+              rawCat === 'compensation_all' ||
+              rawCat === 'compensation_individual'
+                ? rawCat
+                : 'system'
+            ) as
+              | 'daily_login'
+              | 'beginner_login'
+              | 'compensation_all'
+              | 'compensation_individual'
+              | 'system';
+            const rw =
+              item.rewards && typeof item.rewards === 'object'
+                ? (item.rewards as Record<string, unknown>)
+                : {};
+            return {
+              id: String(item.id || '').slice(0, 80),
+              category,
+              title: String(item.title || 'プレゼント').slice(0, 100),
+              message: String(item.message || '').slice(0, 320),
+              sender: String(item.sender || '運営事務局').slice(0, 60),
+              rewards: {
+                gold: safeFiniteInt(rw.gold, 0, 0, 99_999_999) || undefined,
+                stones: safeFiniteInt(rw.stones, 0, 0, 9_999_999) || undefined,
+                equipShards: safeFiniteInt(rw.equipShards, 0, 0, 9_999_999) || undefined,
+                casinoCoins: safeFiniteInt(rw.casinoCoins, 0, 0, 99_999_999) || undefined,
+                guildMedals: safeFiniteInt(rw.guildMedals, 0, 0, 9_999_999) || undefined,
+                combatItems:
+                  rw.combatItems && typeof rw.combatItems === 'object'
+                    ? sanitizeNumberRecord(rw.combatItems, 20)
+                    : undefined,
+                titleUnlock:
+                  typeof rw.titleUnlock === 'string' && rw.titleUnlock.trim()
+                    ? rw.titleUnlock.trim().slice(0, 60)
+                    : undefined,
+              },
+              createdAt:
+                typeof item.createdAt === 'string' ? item.createdAt : new Date().toISOString(),
+              expiresAt: typeof item.expiresAt === 'string' ? item.expiresAt : null,
+              claimedAt: typeof item.claimedAt === 'string' ? item.claimedAt : null,
+              compensationId:
+                typeof item.compensationId === 'string' ? item.compensationId.slice(0, 64) : undefined,
+            };
+          })
+          .filter((item) => item.id.length > 0)
+      : [],
     lockedEquipmentIds: sanitizeStringArray(src.lockedEquipmentIds, 300),
     discoveredLandmarkIds: sanitizeStringArray(src.discoveredLandmarkIds, 100),
     unlockedTitles: sanitizeStringArray(src.unlockedTitles, 120),

@@ -49,6 +49,17 @@ import {
   validateCasinoCashoutInput,
   verifyKaroPaySessionAgainstOrder,
 } from './src/game/billing.ts';
+import {
+  COMPENSATION_ID_PATTERN,
+  ServerCompensationRecord,
+  doesCompensationMatchPlayer,
+  formatPresentRewardSummary,
+  validateCompensationPayload,
+} from './src/game/loginBonusAndPresents.ts';
+import {
+  ServerGoogleProfileRecord,
+  validatePlayerName,
+} from './src/game/playerProfile.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -158,6 +169,8 @@ async function startServer() {
   const billingVerifyLimiter = createRateLimiter('billing_verify', 45, 5 * 60 * 1000);
   const casinoCashoutLimiter = createRateLimiter('casino_cashout', 6, 60 * 60 * 1000);
   const adminAuthLimiter = createRateLimiter('admin_auth', 12, 15 * 60 * 1000);
+  const presentsFetchLimiter = createRateLimiter('presents_fetch', 60, 5 * 60 * 1000);
+  const profileSyncLimiter = createRateLimiter('profile_sync', 45, 10 * 60 * 1000);
 
   const server = http.createServer(app);
   const wss = new WebSocketServer({
@@ -1306,6 +1319,81 @@ async function startServer() {
     }
   };
 
+  // --- Operator Compensation Store (All-player & Individual Present Box Delivery) ---
+  const compensationsFilePath = path.join(__dirname, 'data', 'compensations.json');
+  const compensationsMap = new Map<string, ServerCompensationRecord>();
+  try {
+    if (fs.existsSync(compensationsFilePath)) {
+      const parsed = JSON.parse(fs.readFileSync(compensationsFilePath, 'utf-8'));
+      const list = Array.isArray(parsed?.compensations) ? parsed.compensations : [];
+      for (const item of list) {
+        if (item && typeof item.id === 'string' && COMPENSATION_ID_PATTERN.test(item.id)) {
+          compensationsMap.set(item.id, item as ServerCompensationRecord);
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[Compensation] Failed to load persisted compensations:', err);
+  }
+
+  const persistCompensations = () => {
+    try {
+      const latest = Array.from(compensationsMap.values())
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .slice(0, 300);
+      atomicWriteJson(compensationsFilePath, { compensations: latest });
+    } catch (err) {
+      console.error('[Compensation] Failed to persist compensations:', err);
+    }
+  };
+
+  // --- Lightweight Google Account & Player Name Profile Store ---
+  const playerProfilesFilePath = path.join(__dirname, 'data', 'player-profiles.json');
+  const playerProfilesMap = new Map<string, ServerGoogleProfileRecord>();
+  try {
+    if (fs.existsSync(playerProfilesFilePath)) {
+      const parsed = JSON.parse(fs.readFileSync(playerProfilesFilePath, 'utf-8'));
+      const list = Array.isArray(parsed?.profiles) ? parsed.profiles : [];
+      for (const item of list) {
+        if (item && typeof item.uid === 'string' && item.uid.trim().length > 0) {
+          playerProfilesMap.set(item.uid, item as ServerGoogleProfileRecord);
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[Profile] Failed to load persisted Google player profiles:', err);
+  }
+
+  const persistPlayerProfiles = () => {
+    try {
+      const latest = Array.from(playerProfilesMap.values())
+        .sort((a, b) => b.lastLoginAt.localeCompare(a.lastLoginAt))
+        .slice(0, 5000);
+      atomicWriteJson(playerProfilesFilePath, { profiles: latest });
+    } catch (err) {
+      console.error('[Profile] Failed to persist Google player profiles:', err);
+    }
+  };
+
+  const broadcastCompensationNotification = (comp: ServerCompensationRecord) => {
+    const payload = JSON.stringify({
+      type: 'compensation:new',
+      id: comp.id,
+      scope: comp.scope,
+      title: comp.title,
+    });
+    const normTarget = (comp.targetPlayerName || '').trim().toLowerCase();
+    peers.forEach((peer) => {
+      if (comp.scope === 'individual') {
+        if (!normTarget || peer.name.trim().toLowerCase() !== normTarget) return;
+      }
+      const sock = peerSockets.get(peer.id);
+      if (sock && sock.readyState === WebSocket.OPEN) {
+        sock.send(payload);
+      }
+    });
+  };
+
   interface OpsConfigState {
     announcement: string;
     cashoutEnabled: boolean;
@@ -1533,6 +1621,47 @@ async function startServer() {
     });
   });
 
+  // Player-facing filtered compensation list (verifies Firebase token for UID matching if provided)
+  app.get('/api/presents/compensations', presentsFetchLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const playerName = String(req.query.playerName || '')
+      .replace(/[\r\n\t<>]/g, '')
+      .trim()
+      .slice(0, 32);
+    let verifiedUid: string | null = null;
+    const authHeader = String(req.headers.authorization || '');
+    if (authHeader.startsWith('Bearer ')) {
+      const token = authHeader.slice('Bearer '.length).trim();
+      if (token && !token.startsWith('adm1.')) {
+        try {
+          const decoded = await adminAuth.verifyIdToken(token);
+          if (decoded?.uid) verifiedUid = String(decoded.uid);
+        } catch {
+          // Unverified token falls back to playerName / all-player matching only
+        }
+      }
+    }
+
+    const matched = Array.from(compensationsMap.values())
+      .filter((comp) => doesCompensationMatchPlayer(comp, playerName, verifiedUid))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, 60)
+      .map((comp) => ({
+        id: comp.id,
+        scope: comp.scope,
+        targetPlayerName: comp.scope === 'individual' ? comp.targetPlayerName : null,
+        targetPlayerUid: null,
+        title: comp.title,
+        message: comp.message,
+        rewards: comp.rewards,
+        createdAt: comp.createdAt,
+        expiresAt: comp.expiresAt,
+        createdBy: '運営事務局',
+      }));
+
+    return res.json({ ok: true, compensations: matched });
+  });
+
   // Player Casino -> KaroPay Cashout endpoints
   app.get('/api/casino/cashout', (req, res) => {
     const rawIds = String(req.query.cashoutIds || '').trim();
@@ -1724,8 +1853,80 @@ async function startServer() {
       opsConfig,
       recentOrders: allOrders.slice(0, 60),
       cashouts: allCashouts.slice(0, 60),
+      compensations: Array.from(compensationsMap.values())
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .slice(0, 60),
+      onlinePlayerNames: Array.from(
+        new Set(
+          Array.from(peers.values())
+            .map((p) => p.name)
+            .filter((n) => Boolean(n && n.trim()))
+        )
+      ).slice(0, 60),
       auditLog: adminAuditLog.slice(0, 40),
     });
+  });
+
+  app.post('/api/admin/compensations', requireAdminAuth, (req: AdminRequest, res) => {
+    const validation = validateCompensationPayload(req.body);
+    if (!validation.valid || !validation.sanitized) {
+      return res.status(400).json({ ok: false, error: validation.error || '入力内容が不正です。' });
+    }
+    const rawExpDays = Number(req.body?.expiresInDays);
+    const expiresAt =
+      Number.isFinite(rawExpDays) && rawExpDays >= 1 && rawExpDays <= 365
+        ? new Date(Date.now() + Math.floor(rawExpDays) * 24 * 60 * 60 * 1000).toISOString()
+        : null;
+
+    const record: ServerCompensationRecord = {
+      id: `cmp_${randomUUID().replace(/-/g, '').slice(0, 18)}`,
+      scope: validation.sanitized.scope,
+      targetPlayerName: validation.sanitized.targetPlayerName,
+      targetPlayerUid: validation.sanitized.targetPlayerUid,
+      title: validation.sanitized.title,
+      message: validation.sanitized.message,
+      rewards: validation.sanitized.rewards,
+      createdAt: new Date().toISOString(),
+      expiresAt,
+      createdBy: req.adminActor || 'admin',
+      revoked: false,
+    };
+
+    compensationsMap.set(record.id, record);
+    persistCompensations();
+    broadcastCompensationNotification(record);
+
+    const targetLabel =
+      record.scope === 'all'
+        ? '全員配布'
+        : `個人配布(${record.targetPlayerName || record.targetPlayerUid || '-'})`;
+    appendAdminAudit(
+      req.adminActor || 'admin',
+      'COMPENSATION_SENT',
+      `${record.id} [${targetLabel}] ${record.title} / ${formatPresentRewardSummary(record.rewards)}`
+    );
+
+    return res.status(201).json({ ok: true, compensation: record });
+  });
+
+  app.post('/api/admin/compensations/:compId/revoke', requireAdminAuth, (req: AdminRequest, res) => {
+    const compId = String(req.params.compId || '').trim();
+    if (!COMPENSATION_ID_PATTERN.test(compId)) {
+      return res.status(400).json({ ok: false, error: '補填IDの形式が不正です。' });
+    }
+    const existing = compensationsMap.get(compId);
+    if (!existing) {
+      return res.status(404).json({ ok: false, error: '指定された補填が見つかりません。' });
+    }
+    existing.revoked = true;
+    compensationsMap.set(compId, existing);
+    persistCompensations();
+    appendAdminAudit(
+      req.adminActor || 'admin',
+      'COMPENSATION_REVOKED',
+      `${compId} (${existing.title}) を配布取消しました`
+    );
+    return res.json({ ok: true, compensation: existing });
   });
 
   app.post('/api/admin/cashouts/:cashoutId/decision', requireAdminAuth, (req: AdminRequest, res) => {
@@ -1825,6 +2026,65 @@ async function startServer() {
     } catch {
       return res.status(502).json({ ok: false, error: 'KaroPayサーバーへの接続に失敗しました。' });
     }
+  });
+
+  // --- Lightweight Google Login Profile API (Protected by Firebase Google Auth) ---
+  app.get('/api/profile/me', profileSyncLimiter, requireAuth, (req: AuthRequest, res) => {
+    const uid = req.user!.uid;
+    const profile = playerProfilesMap.get(uid) || null;
+    return res.json({ ok: true, profile });
+  });
+
+  app.post('/api/profile/google-sync', profileSyncLimiter, requireAuth, async (req: AuthRequest, res) => {
+    const uid = req.user!.uid;
+    const email = typeof req.user!.email === 'string' ? req.user!.email.trim().slice(0, 160) : null;
+    const googleDisplayName =
+      typeof req.user!.name === 'string' && req.user!.name.trim().length > 0
+        ? req.user!.name.trim().slice(0, 80)
+        : null;
+
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const recordLogin = Boolean(body.recordLogin);
+    let nextRegisteredName: string | null = null;
+    if (typeof body.registeredPlayerName === 'string' && body.registeredPlayerName.trim().length > 0) {
+      const check = validatePlayerName(body.registeredPlayerName);
+      if (!check.valid) {
+        return res.status(400).json({ ok: false, error: check.error || 'プレイヤー名が不正です。' });
+      }
+      nextRegisteredName = check.sanitized;
+    }
+
+    const nowIso = new Date().toISOString();
+    const existing = playerProfilesMap.get(uid);
+    const mergedProfile: ServerGoogleProfileRecord = {
+      uid,
+      email: email || existing?.email || null,
+      googleDisplayName: googleDisplayName || existing?.googleDisplayName || null,
+      registeredPlayerName: nextRegisteredName || existing?.registeredPlayerName || null,
+      firstLoginAt: existing?.firstLoginAt || nowIso,
+      lastLoginAt: nowIso,
+      loginCount: existing
+        ? recordLogin
+          ? existing.loginCount + 1
+          : Math.max(1, existing.loginCount)
+        : 1,
+    };
+
+    playerProfilesMap.set(uid, mergedProfile);
+    persistPlayerProfiles();
+
+    // Best-effort sync to Cloud SQL users table (non-fatal if DB unavailable in dev)
+    try {
+      await getOrCreateUser(
+        uid,
+        mergedProfile.email || 'adventurer@aetheria.online',
+        mergedProfile.registeredPlayerName || mergedProfile.googleDisplayName || '冒険者'
+      );
+    } catch {
+      // JSON profile store already persisted atomically
+    }
+
+    return res.json({ ok: true, profile: mergedProfile });
   });
 
   // --- Cloud SQL Save / Load / Delete API Routes (Protected by Firebase Google Auth) ---

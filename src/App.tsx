@@ -222,6 +222,27 @@ import { RoyalPassModal } from './components/RoyalPassModal';
 import { WeeklyMissionsModal } from './components/WeeklyMissionsModal';
 import { CalamityBossModal } from './components/CalamityBossModal';
 import { HiddenAdminConsoleModal } from './components/HiddenAdminConsoleModal';
+import { LoginBonusModal } from './components/LoginBonusModal';
+import { PresentBoxModal } from './components/PresentBoxModal';
+import {
+  DailyRouletteSlot,
+  ServerCompensationRecord,
+  canSpinDailyLoginRoulette,
+  claimAllPresentBoxItems,
+  claimPresentBoxItem,
+  deliverBeginnerLoginDayToPresentBox,
+  formatPresentRewardSummary,
+  getNextDeliverableBeginnerDay,
+  getTodayDateKey,
+  getUnclaimedPresentCount,
+  mergeServerCompensationsIntoPresentBox,
+  spinDailyLoginRouletteToPresentBox,
+} from './game/loginBonusAndPresents';
+import {
+  ServerGoogleProfileRecord,
+  buildLinkedGoogleAccountRecord,
+  validatePlayerName,
+} from './game/playerProfile';
 import {
   BILLING_CATALOG,
   BillingOrderRecord,
@@ -429,6 +450,10 @@ export default function App() {
   const [royalPassModalOpen, setRoyalPassModalOpen] = useState(false);
   const [weeklyMissionsModalOpen, setWeeklyMissionsModalOpen] = useState(false);
   const [calamityBossModalOpen, setCalamityBossModalOpen] = useState(false);
+  const [loginBonusModalOpen, setLoginBonusModalOpen] = useState(false);
+  const [presentBoxModalOpen, setPresentBoxModalOpen] = useState(false);
+  const [isSyncingCompensations, setIsSyncingCompensations] = useState(false);
+  const [returnToMenuOnBack, setReturnToMenuOnBack] = useState(false);
   // Strictly hidden admin operations console (NEVER exposed in player UI)
   const [hiddenAdminConsoleOpen, setHiddenAdminConsoleOpen] = useState(false);
   const [opsStatus, setOpsStatus] = useState<{
@@ -550,9 +575,27 @@ export default function App() {
     []
   );
 
+  const closeAllGameModals = useCallback((reopenMenu: boolean = false) => {
+    setActiveModal(null);
+    setRoyalPassModalOpen(false);
+    setWeeklyMissionsModalOpen(false);
+    setCalamityBossModalOpen(false);
+    setBillingModalOpen(false);
+    setControlSettingsOpen(false);
+    setLoginBonusModalOpen(false);
+    setPresentBoxModalOpen(false);
+    setReturnToMenuOnBack(false);
+    setMenuOpen(reopenMenu);
+  }, []);
+
+  const handleBackToMenu = useCallback(() => {
+    closeAllGameModals(true);
+  }, [closeAllGameModals]);
+
   const handleOpenControlSettings = useCallback(
-    (preferredTab?: 'mobile' | 'pc') => {
+    (preferredTab?: 'mobile' | 'pc', fromMenu: boolean = false) => {
       setControlSettingsTab(preferredTab ?? (isMobileHud || isSmartphoneViewport ? 'mobile' : 'pc'));
+      setReturnToMenuOnBack(fromMenu);
       setMenuOpen(false);
       setControlSettingsOpen(true);
     },
@@ -676,11 +719,24 @@ export default function App() {
   const [currentBossRushRunId, setCurrentBossRushRunId] = useState<string | null>(null);
   const [currentBossRushElapsedMs, setCurrentBossRushElapsedMs] = useState<number>(0);
 
-  const [party, setParty] = useState<PartyMember[]>([
-    { id: 'p1', name: 'アーク (あなた)', role: 'Tank', hpPercent: 100 },
+  const [party, setParty] = useState<PartyMember[]>(() => [
+    {
+      id: 'p1',
+      name: `${initialAutosaveRef.current?.player.name || 'アーク'} (あなた)`,
+      role: 'Tank',
+      hpPercent: 100,
+    },
     { id: 'p2', name: 'エレナ', role: 'Healer', hpPercent: 94 },
     { id: 'p3', name: 'カイル', role: 'DPS', hpPercent: 88 },
   ]);
+
+  useEffect(() => {
+    setParty((prev) =>
+      prev.map((member) =>
+        member.id === 'p1' ? { ...member, name: `${player.name} (あなた)` } : member
+      )
+    );
+  }, [player.name]);
 
   const [materials, setMaterials] = useState<Record<string, number>>(
     () => initialAutosaveRef.current?.materials ?? { ...DEFAULT_INITIAL_MATERIALS }
@@ -734,6 +790,8 @@ export default function App() {
     displayName: string | null;
   } | null>(null);
   const [idToken, setIdToken] = useState<string | null>(null);
+  const [isGoogleAuthBusy, setIsGoogleAuthBusy] = useState<boolean>(false);
+  const [googleAuthNotice, setGoogleAuthNotice] = useState<string | null>(null);
   const [cloudSlots, setCloudSlots] = useState<CloudSaveSlotSummary[]>(() => loadLocalSaveSlots());
   const cloudSlotsRef = useRef<CloudSaveSlotSummary[]>(cloudSlots);
   cloudSlotsRef.current = cloudSlots;
@@ -1029,19 +1087,89 @@ export default function App() {
     };
   }, []);
 
+  const recordedLoginSessionUidRef = useRef<string | null>(null);
+
+  // Sync lightweight Google account metadata & registered player name to server + local autosave
+  const syncGoogleProfileToServer = useCallback(
+    async (
+      user: { uid: string; email: string | null; displayName: string | null },
+      token: string,
+      options?: { registeredPlayerName?: string; recordLogin?: boolean }
+    ) => {
+      let serverProfile: ServerGoogleProfileRecord | null = null;
+      try {
+        const res = await fetch('/api/profile/google-sync', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            registeredPlayerName: options?.registeredPlayerName,
+            recordLogin: Boolean(options?.recordLogin),
+          }),
+        });
+        if (res.ok) {
+          const data = await res.json().catch(() => null);
+          if (data?.ok && data.profile) {
+            serverProfile = data.profile as ServerGoogleProfileRecord;
+          }
+        }
+      } catch {
+        // Non-fatal: still persist lightweight Google metadata locally
+      }
+
+      const cur = playerRef.current;
+      const linkedRecord = buildLinkedGoogleAccountRecord(
+        cur.linkedGoogleAccount,
+        user,
+        serverProfile
+      );
+      const restoredName =
+        !cur.nameRegistered && serverProfile?.registeredPlayerName
+          ? serverProfile.registeredPlayerName
+          : cur.name;
+      const nextNameRegistered =
+        Boolean(cur.nameRegistered) || Boolean(serverProfile?.registeredPlayerName);
+      const nextPlayer: PlayerState = {
+        ...cur,
+        name: restoredName,
+        nameRegistered: nextNameRegistered,
+        linkedGoogleAccount: linkedRecord,
+      };
+      playerRef.current = nextPlayer;
+      setPlayer(nextPlayer);
+      saveAutosaveSnapshot({
+        player: nextPlayer,
+        materials: materialsRef.current,
+        difficulty: difficultyRef.current,
+      });
+    },
+    []
+  );
+
   // Listen to Firebase Google-Only Auth state and load Cloud SQL save slots & trades
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (user) => {
       if (user) {
-        setGoogleUser({
+        const nextGoogleUser = {
           uid: user.uid,
           email: user.email,
           displayName: user.displayName,
-        });
+        };
+        setGoogleUser(nextGoogleUser);
         try {
           const token = await user.getIdToken();
           setIdToken(token);
           setIsCloudSyncing(true);
+          const shouldRecordLogin = recordedLoginSessionUidRef.current !== user.uid;
+          recordedLoginSessionUidRef.current = user.uid;
+          void syncGoogleProfileToServer(nextGoogleUser, token, {
+            registeredPlayerName: playerRef.current.nameRegistered
+              ? playerRef.current.name
+              : undefined,
+            recordLogin: shouldRecordLogin,
+          });
           const res = await fetch('/api/saves', {
             headers: { Authorization: `Bearer ${token}` },
           });
@@ -1078,12 +1206,13 @@ export default function App() {
           setIsCloudSyncing(false);
         }
       } else {
+        recordedLoginSessionUidRef.current = null;
         setGoogleUser(null);
         setIdToken(null);
       }
     });
     return () => unsub();
-  }, []);
+  }, [syncGoogleProfileToServer]);
 
   // Sync game state to document.body.dataset.state
   useEffect(() => {
@@ -1261,13 +1390,17 @@ export default function App() {
     [loadStoredBillingOrderIds]
   );
 
-  const handleOpenBillingShop = useCallback(() => {
-    setMenuOpen(false);
-    setActiveModal(null);
-    setBillingModalOpen(true);
-    fetchBillingConfig();
-    fetchBillingOrders();
-  }, [fetchBillingConfig, fetchBillingOrders]);
+  const handleOpenBillingShop = useCallback(
+    (fromMenu: boolean = false) => {
+      setReturnToMenuOnBack(fromMenu);
+      setMenuOpen(false);
+      setActiveModal(null);
+      setBillingModalOpen(true);
+      fetchBillingConfig();
+      fetchBillingOrders();
+    },
+    [fetchBillingConfig, fetchBillingOrders]
+  );
 
   const handleCreateBillingOrder = useCallback(
     async (productId: string) => {
@@ -1749,8 +1882,158 @@ export default function App() {
 
   const handleOpenRoyalPassPurchase = useCallback(() => {
     setRoyalPassModalOpen(false);
-    handleOpenBillingShop();
+    handleOpenBillingShop(false);
   }, [handleOpenBillingShop]);
+
+  // === Login Bonus, Beginner 7-Day Bonus, Present Box & Operator Compensation Sync ===
+  const fetchServerCompensations = useCallback(
+    async (silent: boolean = false) => {
+      setIsSyncingCompensations(true);
+      try {
+        const headers: Record<string, string> = {};
+        const currentUser = auth?.currentUser;
+        if (currentUser) {
+          try {
+            const idToken = await currentUser.getIdToken();
+            if (idToken) headers.Authorization = `Bearer ${idToken}`;
+          } catch {}
+        }
+        const nameParam = encodeURIComponent(playerRef.current.name || '冒険者');
+        const res = await fetch(`/api/presents/compensations?playerName=${nameParam}`, {
+          headers,
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data?.ok || !Array.isArray(data.compensations)) {
+          return;
+        }
+        const records = data.compensations as ServerCompensationRecord[];
+        const merged = mergeServerCompensationsIntoPresentBox(playerRef.current, records);
+        if (merged.newlyAddedCount > 0) {
+          playerRef.current = merged.updatedPlayer;
+          setPlayer(merged.updatedPlayer);
+          if (!silent) {
+            soundFX.playVictory();
+          }
+          addChat(
+            'system',
+            'PresentBox',
+            `運営補填 ${merged.newlyAddedCount}件 がプレゼントボックスに届きました！`
+          );
+          setActiveComboBanner(
+            `運営補填 ${merged.newlyAddedCount}件 がプレゼントボックスに届きました！`
+          );
+          setTimeout(() => setActiveComboBanner(null), 4000);
+        }
+      } catch {
+      } finally {
+        setIsSyncingCompensations(false);
+      }
+    },
+    [addChat]
+  );
+
+  const fetchServerCompensationsRef = useRef(fetchServerCompensations);
+  fetchServerCompensationsRef.current = fetchServerCompensations;
+
+  useEffect(() => {
+    if (gameState !== 'playing') return;
+    fetchServerCompensationsRef.current(true);
+    const todayKey = getTodayDateKey();
+    const nextBeginnerDay = getNextDeliverableBeginnerDay(playerRef.current, todayKey);
+    if (nextBeginnerDay !== null) {
+      const res = deliverBeginnerLoginDayToPresentBox(playerRef.current, todayKey);
+      if (res.ok && res.present && res.dayDef) {
+        playerRef.current = res.updatedPlayer;
+        setPlayer(res.updatedPlayer);
+        addChat(
+          'system',
+          'LoginBonus',
+          `初心者ログインボーナス ${res.dayDef.day}日目（${formatPresentRewardSummary(
+            res.present.rewards
+          )}）をプレゼントボックスへ送付しました！`
+        );
+      }
+    }
+  }, [gameState, player.name, googleUser?.uid, addChat]);
+
+  const handleCompleteDailyRouletteSpin = useCallback(
+    (slot: DailyRouletteSlot, dateKey: string) => {
+      const res = spinDailyLoginRouletteToPresentBox(
+        playerRef.current,
+        dateKey,
+        Math.random,
+        slot
+      );
+      if (!res.ok || !res.present) return;
+      playerRef.current = res.updatedPlayer;
+      setPlayer(res.updatedPlayer);
+      soundFX.playVictory();
+      addChat(
+        'system',
+        'LoginBonus',
+        `毎日ログインルーレット当選【${slot.label}】！ 100G＋報酬をプレゼントボックスへ送付しました。`
+      );
+      setActiveComboBanner(
+        `毎日ログイン当選【${slot.label}】！プレゼントBOXから受け取れます`
+      );
+      setTimeout(() => setActiveComboBanner(null), 3800);
+    },
+    [addChat]
+  );
+
+  const handleDeliverBeginnerDay = useCallback(
+    (dateKey: string) => {
+      const res = deliverBeginnerLoginDayToPresentBox(playerRef.current, dateKey);
+      if (!res.ok || !res.present || !res.dayDef) return;
+      playerRef.current = res.updatedPlayer;
+      setPlayer(res.updatedPlayer);
+      soundFX.playVictory();
+      addChat(
+        'system',
+        'LoginBonus',
+        `初心者ログインボーナス ${res.dayDef.day}日目（${formatPresentRewardSummary(
+          res.present.rewards
+        )}）をプレゼントボックスへ送付しました！`
+      );
+    },
+    [addChat]
+  );
+
+  const handleClaimPresent = useCallback(
+    (presentId: string) => {
+      const res = claimPresentBoxItem(playerRef.current, presentId);
+      if (!res.ok || !res.present) return;
+      playerRef.current = res.updatedPlayer;
+      setPlayer(res.updatedPlayer);
+      soundFX.playVictory();
+      addChat(
+        'system',
+        'PresentBox',
+        `「${res.present.title}」を受け取りました！（${res.rewardSummary}）`
+      );
+    },
+    [addChat]
+  );
+
+  const handleClaimAllPresents = useCallback(() => {
+    const res = claimAllPresentBoxItems(playerRef.current);
+    if (res.claimedCount <= 0) {
+      addChat('system', 'PresentBox', '現在受け取れるプレゼントはありません。');
+      return;
+    }
+    playerRef.current = res.updatedPlayer;
+    setPlayer(res.updatedPlayer);
+    soundFX.playVictory();
+    setActiveComboBanner(`プレゼント ${res.claimedCount}件 を一括受取しました！`);
+    setTimeout(() => setActiveComboBanner(null), 3600);
+    addChat(
+      'system',
+      'PresentBox',
+      `プレゼント ${res.claimedCount}件 を一括受取しました！（${formatPresentRewardSummary(
+        res.totalRewards
+      )}）`
+    );
+  }, [addChat]);
 
   const handleSummonCalamityBoss = useCallback(
     (boss: CalamityBossDefinition) => {
@@ -2165,6 +2448,8 @@ export default function App() {
               }
             } else if (msg.type === 'chat' && msg.sender && msg.text) {
               addChat(msg.channel || 'world', msg.sender, msg.text);
+            } else if (msg.type === 'compensation:new') {
+              fetchServerCompensationsRef.current(false);
             } else if (msg.type === 'peer:callout' && msg.sender) {
               const warpTarget =
                 msg.includeWarp && typeof msg.x === 'number' && typeof msg.z === 'number'
@@ -2267,13 +2552,51 @@ export default function App() {
     };
   }, [multiplayerRoomId, addChat, getLocalZoneSnapshot, handleFetchServerRooms]);
 
-  const handleStartGame = useCallback(() => {
-    if (document.activeElement instanceof HTMLElement) {
-      document.activeElement.blur();
-    }
-    setGameState('playing');
-    setRunSnapshot(null);
-  }, []);
+  const handleStartGame = useCallback(
+    (registeredPlayerName?: string) => {
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+      const cur = playerRef.current;
+      const check = validatePlayerName(registeredPlayerName ?? cur.name);
+      const finalName = check.valid ? check.sanitized : cur.name || '冒険者';
+      const nextPlayer: PlayerState = {
+        ...cur,
+        name: finalName,
+        nameRegistered: true,
+      };
+      playerRef.current = nextPlayer;
+      setPlayer(nextPlayer);
+      saveAutosaveSnapshot({
+        player: nextPlayer,
+        materials: materialsRef.current,
+        difficulty: difficultyRef.current,
+      });
+
+      const currentUser = auth?.currentUser;
+      if (currentUser) {
+        void currentUser
+          .getIdToken()
+          .then((token) =>
+            syncGoogleProfileToServer(
+              {
+                uid: currentUser.uid,
+                email: currentUser.email,
+                displayName: currentUser.displayName,
+              },
+              token,
+              { registeredPlayerName: finalName, recordLogin: false }
+            )
+          )
+          .catch(() => {});
+      }
+
+      addChat('system', 'System', `冒険者「${finalName}」としてサンクチュアリ平原へ接続しました！`);
+      setGameState('playing');
+      setRunSnapshot(null);
+    },
+    [addChat, syncGoogleProfileToServer]
+  );
 
   const handleRestartGame = useCallback(() => {
     if (document.activeElement instanceof HTMLElement) {
@@ -2296,7 +2619,12 @@ export default function App() {
         })
       );
     }
-    setPlayer(createInitialPlayerState());
+    setPlayer({
+      ...createInitialPlayerState(),
+      name: curPlayer.name,
+      nameRegistered: curPlayer.nameRegistered,
+      linkedGoogleAccount: curPlayer.linkedGoogleAccount ?? null,
+    });
     setRunStats({ kills: 0, bossesSlain: 0, maxDps: 0, goldEarned: 0 });
     setActiveModal(null);
     setMenuOpen(false);
@@ -3683,27 +4011,52 @@ export default function App() {
         }
         return;
       }
+      if (loginBonusModalOpen) {
+        if (e.code === 'Escape') {
+          setLoginBonusModalOpen(false);
+          setReturnToMenuOnBack(false);
+        }
+        return;
+      }
+      if (presentBoxModalOpen) {
+        if (e.code === 'Escape') {
+          setPresentBoxModalOpen(false);
+          setReturnToMenuOnBack(false);
+        }
+        return;
+      }
       if (royalPassModalOpen) {
-        if (e.code === 'Escape') setRoyalPassModalOpen(false);
+        if (e.code === 'Escape') {
+          setRoyalPassModalOpen(false);
+          setReturnToMenuOnBack(false);
+        }
         return;
       }
       if (weeklyMissionsModalOpen) {
-        if (e.code === 'Escape') setWeeklyMissionsModalOpen(false);
+        if (e.code === 'Escape') {
+          setWeeklyMissionsModalOpen(false);
+          setReturnToMenuOnBack(false);
+        }
         return;
       }
       if (calamityBossModalOpen) {
-        if (e.code === 'Escape') setCalamityBossModalOpen(false);
+        if (e.code === 'Escape') {
+          setCalamityBossModalOpen(false);
+          setReturnToMenuOnBack(false);
+        }
         return;
       }
       if (billingModalOpen) {
         if (e.code === 'Escape') {
           setBillingModalOpen(false);
+          setReturnToMenuOnBack(false);
         }
         return;
       }
       if (controlSettingsOpen) {
         if (e.code === 'Escape') {
           setControlSettingsOpen(false);
+          setReturnToMenuOnBack(false);
         }
         return;
       }
@@ -3714,6 +4067,7 @@ export default function App() {
           setMenuOpen(false);
         } else if (activeModal) {
           setActiveModal(null);
+          setReturnToMenuOnBack(false);
         } else if (lockedTargetRef.current) {
           worldApiRef.current?.clearTargetLock?.();
         } else if (gameState === 'playing') {
@@ -3839,6 +4193,8 @@ export default function App() {
     royalPassModalOpen,
     weeklyMissionsModalOpen,
     calamityBossModalOpen,
+    loginBonusModalOpen,
+    presentBoxModalOpen,
     hiddenAdminConsoleOpen,
     controlPrefs.pc.keyBindings,
     useSkill,
@@ -5196,29 +5552,54 @@ export default function App() {
 
   // Google-Only Sign-In Handler
   const handleGoogleLogin = useCallback(async () => {
+    setIsGoogleAuthBusy(true);
+    setGoogleAuthNotice(null);
     try {
       const result = await signInWithPopup(auth, googleAuthProvider);
       const token = await result.user.getIdToken();
       setIdToken(token);
+      const shouldRecordLogin = recordedLoginSessionUidRef.current !== result.user.uid;
+      recordedLoginSessionUidRef.current = result.user.uid;
+      await syncGoogleProfileToServer(
+        {
+          uid: result.user.uid,
+          email: result.user.email,
+          displayName: result.user.displayName,
+        },
+        token,
+        {
+          registeredPlayerName: playerRef.current.nameRegistered
+            ? playerRef.current.name
+            : undefined,
+          recordLogin: shouldRecordLogin,
+        }
+      );
+      setGoogleAuthNotice('Googleアカウントを連携し、初回プロフィールデータを記録しました。');
       addChat(
         'system',
         'GoogleAuth',
-        `🌐 Googleアカウント（${result.user.displayName || result.user.email}）で連携ログインしました！`
+        `Googleアカウント（${result.user.displayName || result.user.email}）で連携ログインしました！`
       );
     } catch {
+      setGoogleAuthNotice(
+        'Googleログインがキャンセルされたか完了しませんでした（そのまま名前登録してプレイ開始できます）。'
+      );
       addChat(
         'system',
         'GoogleAuth',
         'Googleログインポップアップがキャンセルされたか完了しませんでした（ブラウザ自動保存スロットは引き続き利用可能です）。'
       );
+    } finally {
+      setIsGoogleAuthBusy(false);
     }
-  }, [addChat]);
+  }, [addChat, syncGoogleProfileToServer]);
 
   const handleGoogleLogout = useCallback(async () => {
     try {
       await signOut(auth);
       setIdToken(null);
       setGoogleUser(null);
+      setGoogleAuthNotice('Googleアカウントからログアウトしました。');
       addChat('system', 'GoogleAuth', 'Google連携からログアウトしました。');
     } catch {}
   }, [addChat]);
@@ -6689,6 +7070,7 @@ export default function App() {
   ];
 
   const handleOpenMenuModal = (modalId: Exclude<ActiveModalType, null>) => {
+    setReturnToMenuOnBack(true);
     setMenuOpen(false);
     setMobileMapOpen(false);
     setMobileChatOpen(false);
@@ -6941,6 +7323,14 @@ export default function App() {
       {/* 2. Title Screen Overlay */}
       {gameState === 'title' && (
         <TitleScreen
+          initialPlayerName={player.name}
+          nameRegistered={Boolean(player.nameRegistered)}
+          googleUser={googleUser}
+          linkedGoogleAccount={player.linkedGoogleAccount ?? null}
+          isGoogleAuthBusy={isGoogleAuthBusy}
+          googleAuthNotice={googleAuthNotice}
+          onGoogleLogin={handleGoogleLogin}
+          onGoogleLogout={handleGoogleLogout}
           onStartGame={handleStartGame}
           onOpenControlSettings={() => handleOpenControlSettings()}
           settingsOpen={controlSettingsOpen}
@@ -8647,8 +9037,45 @@ export default function App() {
                     <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
                       <button
                         type="button"
+                        data-testid="menu-open-loginbonus-btn"
+                        onClick={() => {
+                          setReturnToMenuOnBack(true);
+                          setMenuOpen(false);
+                          setLoginBonusModalOpen(true);
+                        }}
+                        className="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-amber-950/90 hover:bg-amber-900 border border-amber-400/80 text-amber-200 text-xs font-extrabold cursor-pointer whitespace-nowrap flex items-center gap-1"
+                      >
+                        <span>ログインボーナス</span>
+                        {(canSpinDailyLoginRoulette(player) ||
+                          getNextDeliverableBeginnerDay(player) !== null) && (
+                          <span className="px-1.5 rounded bg-amber-400 text-slate-950 text-[10px] font-black">
+                            !
+                          </span>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="menu-open-presentbox-btn"
+                        onClick={() => {
+                          setReturnToMenuOnBack(true);
+                          setMenuOpen(false);
+                          setPresentBoxModalOpen(true);
+                          fetchServerCompensations(true);
+                        }}
+                        className="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-emerald-950/90 hover:bg-emerald-900 border border-emerald-400/80 text-emerald-200 text-xs font-extrabold cursor-pointer whitespace-nowrap flex items-center gap-1"
+                      >
+                        <span>プレゼントBOX</span>
+                        {getUnclaimedPresentCount(player) > 0 && (
+                          <span className="px-1.5 rounded bg-emerald-400 text-slate-950 text-[10px] font-black tabular-nums">
+                            {getUnclaimedPresentCount(player)}
+                          </span>
+                        )}
+                      </button>
+                      <button
+                        type="button"
                         data-testid="menu-open-royalpass-btn"
                         onClick={() => {
+                          setReturnToMenuOnBack(true);
                           setMenuOpen(false);
                           setRoyalPassModalOpen(true);
                         }}
@@ -8665,6 +9092,7 @@ export default function App() {
                         type="button"
                         data-testid="menu-open-weekly-btn"
                         onClick={() => {
+                          setReturnToMenuOnBack(true);
                           setMenuOpen(false);
                           setWeeklyMissionsModalOpen(true);
                         }}
@@ -8681,6 +9109,7 @@ export default function App() {
                         type="button"
                         data-testid="menu-open-calamity-btn"
                         onClick={() => {
+                          setReturnToMenuOnBack(true);
                           setMenuOpen(false);
                           setCalamityBossModalOpen(true);
                         }}
@@ -8691,7 +9120,7 @@ export default function App() {
                       <button
                         type="button"
                         data-testid="menu-open-billing-btn"
-                        onClick={handleOpenBillingShop}
+                        onClick={() => handleOpenBillingShop(true)}
                         className="min-h-[38px] px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold cursor-pointer whitespace-nowrap shadow"
                       >
                         課金ショップ
@@ -9047,7 +9476,7 @@ export default function App() {
                           <button
                             type="button"
                             data-testid="menu-open-control-settings-btn"
-                            onClick={() => handleOpenControlSettings()}
+                            onClick={() => handleOpenControlSettings(undefined, true)}
                             className="min-h-[36px] px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 border border-amber-200 text-[11px] font-extrabold cursor-pointer shadow"
                           >
                             スマホ・PC操作＆サイズ詳細カスタマイズ
@@ -9216,7 +9645,8 @@ export default function App() {
           {/* ================= CENTER MODAL WINDOWS ================= */}
           <GameModals
             activeModal={activeModal}
-            onCloseModal={() => setActiveModal(null)}
+            onCloseModal={() => closeAllGameModals(false)}
+            onBackToMenu={returnToMenuOnBack ? handleBackToMenu : undefined}
             player={player}
             party={party}
             difficulty={difficulty}
@@ -9367,7 +9797,8 @@ export default function App() {
               player={player}
               initialTab={astralInitialTab}
               compassInfo={treasureCompass}
-              onClose={() => setActiveModal(null)}
+              onClose={() => closeAllGameModals(false)}
+              onBackToMenu={returnToMenuOnBack ? handleBackToMenu : undefined}
               onUpgradeNode={handleUpgradeConstellationNode}
               onRespec={handleRespecConstellation}
               onStartHunt={handleStartTreasureHunt}
@@ -9742,6 +10173,8 @@ export default function App() {
                     !royalPassModalOpen &&
                     !weeklyMissionsModalOpen &&
                     !calamityBossModalOpen &&
+                    !loginBonusModalOpen &&
+                    !presentBoxModalOpen &&
                     !hiddenAdminConsoleOpen &&
                     !mobileMapOpen
                   }
@@ -9979,13 +10412,22 @@ export default function App() {
                       setMobileChatOpen(false);
                       setMenuOpen((o) => !o);
                     }}
-                    className={`min-h-[38px] px-2.5 rounded-lg font-black text-[11px] cursor-pointer whitespace-nowrap shrink-0 shadow transition-colors ${
+                    className={`relative min-h-[38px] px-2.5 rounded-lg font-black text-[11px] cursor-pointer whitespace-nowrap shrink-0 shadow transition-colors ${
                       menuOpen
                         ? 'bg-white text-slate-950 ring-2 ring-amber-400'
                         : 'bg-amber-400 hover:bg-amber-300 text-slate-950'
                     }`}
                   >
                     {menuOpen ? '✕ 閉じる' : '☰ MENU'}
+                    {!menuOpen &&
+                      (getUnclaimedPresentCount(player) > 0 ||
+                        canSpinDailyLoginRoulette(player)) && (
+                        <span className="ml-1 inline-flex items-center justify-center px-1 min-w-[16px] h-4 rounded-full bg-rose-600 text-white text-[9px] font-black tabular-nums">
+                          {getUnclaimedPresentCount(player) > 0
+                            ? getUnclaimedPresentCount(player)
+                            : '!'}
+                        </span>
+                      )}
                   </button>
                 </div>
               </div>
@@ -10005,6 +10447,8 @@ export default function App() {
                 !royalPassModalOpen &&
                 !weeklyMissionsModalOpen &&
                 !calamityBossModalOpen &&
+                !loginBonusModalOpen &&
+                !presentBoxModalOpen &&
                 !hiddenAdminConsoleOpen
               }
               settings={controlPrefs.mobile}
@@ -10551,9 +10995,17 @@ export default function App() {
                         e.currentTarget.blur();
                         setMenuOpen((o) => !o);
                       }}
-                      className="px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs cursor-pointer shadow whitespace-nowrap shrink-0 transition"
+                      className="px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs cursor-pointer shadow whitespace-nowrap shrink-0 transition inline-flex items-center gap-1.5"
                     >
-                      ☰ 総合メニュー (MENU)
+                      <span>☰ 総合メニュー (MENU)</span>
+                      {(getUnclaimedPresentCount(player) > 0 ||
+                        canSpinDailyLoginRoulette(player)) && (
+                        <span className="px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[10px] font-black tabular-nums">
+                          {getUnclaimedPresentCount(player) > 0
+                            ? getUnclaimedPresentCount(player)
+                            : '!'}
+                        </span>
+                      )}
                     </button>
 
                     <span className="hidden md:inline-block h-5 w-px bg-slate-700/80 mx-0.5" />
@@ -10598,6 +11050,7 @@ export default function App() {
                           tabIndex={-1}
                           onClick={(e) => {
                             e.currentTarget.blur();
+                            setReturnToMenuOnBack(false);
                             setMenuOpen(false);
                             if (btn.id === 'boss_ranking') fetchOnlineRankings();
                             setActiveModal(activeModal === btn.id ? null : btn.id);
@@ -10621,9 +11074,65 @@ export default function App() {
                     <button
                       type="button"
                       tabIndex={-1}
+                      data-testid="dock-open-loginbonus-btn"
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        setReturnToMenuOnBack(false);
+                        setMenuOpen(false);
+                        setActiveModal(null);
+                        setLoginBonusModalOpen((v) => !v);
+                      }}
+                      className={`px-2.5 py-1.5 rounded-lg border text-xs font-extrabold transition cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1 ${
+                        loginBonusModalOpen
+                          ? 'bg-amber-400 border-amber-200 text-slate-950'
+                          : 'bg-amber-950/80 hover:bg-amber-900 border-amber-400/70 text-amber-200'
+                      }`}
+                    >
+                      <span>ログイン</span>
+                      {(canSpinDailyLoginRoulette(player) ||
+                        getNextDeliverableBeginnerDay(player) !== null) && (
+                        <span className="px-1.5 py-0.2 rounded bg-amber-400 text-slate-950 text-[10px] font-black">
+                          !
+                        </span>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      data-testid="dock-open-presentbox-btn"
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        setReturnToMenuOnBack(false);
+                        setMenuOpen(false);
+                        setActiveModal(null);
+                        setPresentBoxModalOpen((v) => {
+                          const next = !v;
+                          if (next) fetchServerCompensations(true);
+                          return next;
+                        });
+                      }}
+                      className={`px-2.5 py-1.5 rounded-lg border text-xs font-extrabold transition cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1 ${
+                        presentBoxModalOpen
+                          ? 'bg-emerald-400 border-emerald-200 text-slate-950'
+                          : 'bg-emerald-950/80 hover:bg-emerald-900 border-emerald-400/70 text-emerald-200'
+                      }`}
+                    >
+                      <span>プレゼント</span>
+                      {getUnclaimedPresentCount(player) > 0 && (
+                        <span className="px-1.5 py-0.2 rounded bg-emerald-400 text-slate-950 text-[10px] font-extrabold font-mono-num">
+                          {getUnclaimedPresentCount(player)}
+                        </span>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      tabIndex={-1}
                       data-testid="dock-open-royalpass-btn"
                       onClick={(e) => {
                         e.currentTarget.blur();
+                        setReturnToMenuOnBack(false);
                         setMenuOpen(false);
                         setActiveModal(null);
                         setRoyalPassModalOpen((v) => !v);
@@ -10648,6 +11157,7 @@ export default function App() {
                       data-testid="dock-open-weekly-btn"
                       onClick={(e) => {
                         e.currentTarget.blur();
+                        setReturnToMenuOnBack(false);
                         setMenuOpen(false);
                         setActiveModal(null);
                         setWeeklyMissionsModalOpen((v) => !v);
@@ -10672,6 +11182,7 @@ export default function App() {
                       data-testid="dock-open-calamity-btn"
                       onClick={(e) => {
                         e.currentTarget.blur();
+                        setReturnToMenuOnBack(false);
                         setMenuOpen(false);
                         setActiveModal(null);
                         setCalamityBossModalOpen((v) => !v);
@@ -10691,7 +11202,7 @@ export default function App() {
                       data-testid="dock-open-billing-btn"
                       onClick={(e) => {
                         e.currentTarget.blur();
-                        handleOpenBillingShop();
+                        handleOpenBillingShop(false);
                       }}
                       className={`px-2.5 py-1.5 rounded-lg border text-xs font-extrabold transition cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1 ${
                         billingModalOpen
@@ -10928,13 +11439,15 @@ export default function App() {
         initialTab={controlSettingsTab}
         preferences={controlPrefs}
         onChange={handleUpdateControlPrefs}
-        onClose={() => setControlSettingsOpen(false)}
+        onClose={() => closeAllGameModals(false)}
+        onBackToMenu={returnToMenuOnBack ? handleBackToMenu : undefined}
       />
 
       {/* KaroPay Server-Verified In-Game Billing Shop Modal */}
       <BillingShopModal
         open={billingModalOpen}
-        onClose={() => setBillingModalOpen(false)}
+        onClose={() => closeAllGameModals(false)}
+        onBackToMenu={returnToMenuOnBack ? handleBackToMenu : undefined}
         player={player}
         config={billingConfig}
         orders={billingOrders}
@@ -10950,7 +11463,8 @@ export default function App() {
       {/* Royal Pass (20-Tier Seasonal Progression) */}
       <RoyalPassModal
         open={royalPassModalOpen}
-        onClose={() => setRoyalPassModalOpen(false)}
+        onClose={() => closeAllGameModals(false)}
+        onBackToMenu={returnToMenuOnBack ? handleBackToMenu : undefined}
         player={player}
         onClaimReward={handleClaimRoyalPassReward}
         onClaimAll={handleClaimAllRoyalPassRewards}
@@ -10960,7 +11474,8 @@ export default function App() {
       {/* Weekly Missions */}
       <WeeklyMissionsModal
         open={weeklyMissionsModalOpen}
-        onClose={() => setWeeklyMissionsModalOpen(false)}
+        onClose={() => closeAllGameModals(false)}
+        onBackToMenu={returnToMenuOnBack ? handleBackToMenu : undefined}
         player={player}
         onClaimMission={handleClaimWeeklyMission}
         onOpenRoyalPass={() => {
@@ -10972,9 +11487,41 @@ export default function App() {
       {/* 25 Calamity Bosses Compendium & Summoner */}
       <CalamityBossModal
         open={calamityBossModalOpen}
-        onClose={() => setCalamityBossModalOpen(false)}
+        onClose={() => closeAllGameModals(false)}
+        onBackToMenu={returnToMenuOnBack ? handleBackToMenu : undefined}
         player={player}
         onSummonBoss={handleSummonCalamityBoss}
+      />
+
+      {/* Daily Login Bonus (100G + Roulette) & 7-Day Beginner Login Bonus */}
+      <LoginBonusModal
+        open={loginBonusModalOpen}
+        onClose={() => closeAllGameModals(false)}
+        onBackToMenu={returnToMenuOnBack ? handleBackToMenu : undefined}
+        player={player}
+        onCompleteDailyRouletteSpin={handleCompleteDailyRouletteSpin}
+        onDeliverBeginnerDay={handleDeliverBeginnerDay}
+        onOpenPresentBox={() => {
+          setLoginBonusModalOpen(false);
+          setPresentBoxModalOpen(true);
+          fetchServerCompensations(true);
+        }}
+      />
+
+      {/* Present Box (Login Bonuses + Server Operator Compensations) */}
+      <PresentBoxModal
+        open={presentBoxModalOpen}
+        onClose={() => closeAllGameModals(false)}
+        onBackToMenu={returnToMenuOnBack ? handleBackToMenu : undefined}
+        player={player}
+        isSyncingServer={isSyncingCompensations}
+        onRefreshCompensations={() => fetchServerCompensations(false)}
+        onClaimPresent={handleClaimPresent}
+        onClaimAllPresents={handleClaimAllPresents}
+        onOpenLoginBonus={() => {
+          setPresentBoxModalOpen(false);
+          setLoginBonusModalOpen(true);
+        }}
       />
 
       {/* Strictly Hidden Admin Operations Console (Zero visible triggers in player UI) */}

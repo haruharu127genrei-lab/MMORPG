@@ -1,5 +1,5 @@
 import React from 'react';
-import { Award, Calendar, Check, Target } from 'lucide-react';
+import { ArrowLeft, Award, Calendar, Check, Target } from 'lucide-react';
 import {
   WEEKLY_MISSIONS,
   ensureWeeklyMissionState,
@@ -9,6 +9,7 @@ import type { PlayerState } from '../game/rules';
 interface WeeklyMissionsModalProps {
   open: boolean;
   onClose: () => void;
+  onBackToMenu?: () => void;
   player: PlayerState;
   onClaimMission: (missionId: string) => void;
   onOpenRoyalPass: () => void;
@@ -17,6 +18,7 @@ interface WeeklyMissionsModalProps {
 export const WeeklyMissionsModal: React.FC<WeeklyMissionsModalProps> = ({
   open,
   onClose,
+  onBackToMenu,
   player,
   onClaimMission,
   onOpenRoyalPass,
@@ -47,13 +49,25 @@ export const WeeklyMissionsModal: React.FC<WeeklyMissionsModalProps> = ({
               毎週月曜にリセット。達成すると大量のGold・強化石・カジノコイン・ロイヤルパスXPを獲得できます！
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="min-h-[44px] min-w-[44px] px-3 rounded-xl border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-sm shrink-0"
-          >
-            ✕
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {onBackToMenu && (
+              <button
+                type="button"
+                onClick={onBackToMenu}
+                className="min-h-[44px] px-3 rounded-xl border border-sky-400/50 bg-sky-500/10 hover:bg-sky-500/20 text-sky-200 font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4 shrink-0" />
+                <span>戻る</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="min-h-[44px] min-w-[44px] px-3 rounded-xl border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-sm shrink-0 cursor-pointer"
+            >
+              ✕
+            </button>
+          </div>
         </div>
 
         <div className="border-b border-slate-800 bg-slate-900/70 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">

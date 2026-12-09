@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Skull, Swords } from 'lucide-react';
+import { ArrowLeft, Skull, Swords } from 'lucide-react';
 import {
   BOSS_GIMMICK_META,
   CALAMITY_BOSSES,
@@ -10,6 +10,7 @@ import type { PlayerState } from '../game/rules';
 interface CalamityBossModalProps {
   open: boolean;
   onClose: () => void;
+  onBackToMenu?: () => void;
   player: PlayerState;
   onSummonBoss: (boss: CalamityBossDefinition) => void;
 }
@@ -25,6 +26,7 @@ const TIER_LABELS: Record<1 | 2 | 3 | 4 | 5, string> = {
 export const CalamityBossModal: React.FC<CalamityBossModalProps> = ({
   open,
   onClose,
+  onBackToMenu,
   player,
   onSummonBoss,
 }) => {
@@ -66,13 +68,25 @@ export const CalamityBossModal: React.FC<CalamityBossModalProps> = ({
               ランダム魔物召喚・操作反転・暗闇スモーク・反射バリア・煽り回復など厄介ギミック持ちの新規25ボスに挑戦！
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="min-h-[44px] min-w-[44px] px-3 rounded-xl border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-sm shrink-0"
-          >
-            ✕
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {onBackToMenu && (
+              <button
+                type="button"
+                onClick={onBackToMenu}
+                className="min-h-[44px] px-3 rounded-xl border border-rose-400/50 bg-rose-500/10 hover:bg-rose-500/20 text-rose-200 font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4 shrink-0" />
+                <span>戻る</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="min-h-[44px] min-w-[44px] px-3 rounded-xl border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-sm shrink-0 cursor-pointer"
+            >
+              ✕
+            </button>
+          </div>
         </div>
 
         {/* Tier Filter & Progress */}

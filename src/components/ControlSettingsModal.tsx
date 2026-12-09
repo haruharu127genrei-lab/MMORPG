@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { ArrowLeft } from 'lucide-react';
 import {
   ControlPreferences,
   DEFAULT_CONTROL_PREFERENCES,
@@ -19,6 +20,7 @@ interface ControlSettingsModalProps {
   preferences: ControlPreferences;
   onChange: (next: ControlPreferences) => void;
   onClose: () => void;
+  onBackToMenu?: () => void;
 }
 
 interface SliderRowProps {
@@ -96,6 +98,7 @@ export const ControlSettingsModal: React.FC<ControlSettingsModalProps> = ({
   preferences,
   onChange,
   onClose,
+  onBackToMenu,
 }) => {
   const [activeTab, setActiveTab] = useState<'mobile' | 'pc'>(initialTab);
   const [listeningAction, setListeningAction] = useState<PcKeyAction | null>(null);
@@ -203,18 +206,33 @@ export const ControlSettingsModal: React.FC<ControlSettingsModalProps> = ({
               スマホのボタンサイズ・配置・透明度や、PCのキー配置・カメラ感度を自由に設定（自動保存）
             </p>
           </div>
-          <button
-            type="button"
-            data-testid="close-control-settings-btn"
-            onClick={() => {
-              setListeningAction(null);
-              onClose();
-            }}
-            className="min-w-[40px] min-h-[40px] rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-sm cursor-pointer shrink-0"
-            aria-label="設定を閉じる"
-          >
-            ✕
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {onBackToMenu && (
+              <button
+                type="button"
+                onClick={() => {
+                  setListeningAction(null);
+                  onBackToMenu();
+                }}
+                className="min-h-[40px] px-3 rounded-lg border border-amber-400/50 bg-amber-500/10 hover:bg-amber-500/20 text-amber-200 font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4 shrink-0" />
+                <span>戻る</span>
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="close-control-settings-btn"
+              onClick={() => {
+                setListeningAction(null);
+                onClose();
+              }}
+              className="min-w-[40px] min-h-[40px] rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-sm cursor-pointer shrink-0"
+              aria-label="設定を閉じる"
+            >
+              ✕
+            </button>
+          </div>
         </div>
 
         {/* Platform Switch Tabs */}

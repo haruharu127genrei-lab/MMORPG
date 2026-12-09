@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { ArrowLeft } from 'lucide-react';
 import {
   PlayerState,
   PartyMember,
@@ -172,6 +173,7 @@ export interface CloudSaveSlotSummary {
 interface GameModalsProps {
   activeModal: ActiveModalType;
   onCloseModal: () => void;
+  onBackToMenu?: () => void;
   player: PlayerState;
   party: PartyMember[];
   difficulty: DifficultyId;
@@ -365,6 +367,7 @@ interface GameModalsProps {
 const GameModalsInner: React.FC<GameModalsProps> = ({
   activeModal,
   onCloseModal,
+  onBackToMenu,
   player,
   party,
   difficulty,
@@ -652,9 +655,29 @@ const GameModalsInner: React.FC<GameModalsProps> = ({
       onClick={onCloseModal}
     >
       <div
-        className="flex items-center justify-center max-w-full max-h-full"
+        className="flex flex-col items-center justify-center max-w-full max-h-full gap-1.5"
         onClick={(e) => e.stopPropagation()}
       >
+        {onBackToMenu && (
+          <div className="w-full flex items-center justify-between gap-2 px-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={onBackToMenu}
+              data-testid="modal-back-to-menu-btn"
+              className="min-h-[38px] px-3.5 py-1.5 rounded-xl border border-amber-400/55 bg-slate-900/95 hover:bg-slate-800 text-amber-200 font-bold text-xs inline-flex items-center gap-1.5 shadow-lg cursor-pointer transition"
+            >
+              <ArrowLeft className="w-4 h-4 shrink-0" />
+              <span>1つ前に戻る（MENU）</span>
+            </button>
+            <button
+              type="button"
+              onClick={onCloseModal}
+              className="min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-700 bg-slate-900/95 hover:bg-slate-800 text-slate-300 font-bold text-xs cursor-pointer transition"
+            >
+              すべて閉じる
+            </button>
+          </div>
+        )}
       {/* 【鍛冶精錬 & 11段階レアリティ装備・エンチャント・分解・交換】古代の鍛冶炉 */}
       {activeModal === 'blacksmith' && (() => {
         const eqBonuses = computeEquipmentBonuses(player);

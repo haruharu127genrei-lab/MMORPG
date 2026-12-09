@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   CheckCircle2,
   Coins,
   Crown,
@@ -53,6 +54,7 @@ export interface BillingNotice {
 interface BillingShopModalProps {
   open: boolean;
   onClose: () => void;
+  onBackToMenu?: () => void;
   player: PlayerState;
   config: BillingServerConfig;
   orders: BillingOrderRecord[];
@@ -101,6 +103,7 @@ function formatDateTime(iso: string | null | undefined): string {
 export const BillingShopModal: React.FC<BillingShopModalProps> = ({
   open,
   onClose,
+  onBackToMenu,
   player,
   config,
   orders,
@@ -155,14 +158,26 @@ export const BillingShopModal: React.FC<BillingShopModalProps> = ({
               KaroPay決済完了後にサーバー照合を行い、ゲーム内報酬とVIP特権を安全に付与します
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="min-h-[44px] min-w-[44px] px-3 rounded-xl border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-sm shrink-0"
-            aria-label="閉じる"
-          >
-            ✕
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {onBackToMenu && (
+              <button
+                type="button"
+                onClick={onBackToMenu}
+                className="min-h-[44px] px-3 rounded-xl border border-amber-400/50 bg-amber-500/10 hover:bg-amber-500/20 text-amber-200 font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4 shrink-0" />
+                <span>戻る</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="min-h-[44px] min-w-[44px] px-3 rounded-xl border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-sm shrink-0 cursor-pointer"
+              aria-label="閉じる"
+            >
+              ✕
+            </button>
+          </div>
         </div>
 
         {/* Player Wallet Summary Bar */}

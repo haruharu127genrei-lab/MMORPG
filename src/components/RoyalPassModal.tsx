@@ -1,5 +1,5 @@
 import React from 'react';
-import { Award, Crown, Gift, Lock } from 'lucide-react';
+import { ArrowLeft, Award, Crown, Gift, Lock } from 'lucide-react';
 import {
   ROYAL_PASS_MAX_TIER,
   ROYAL_PASS_SEASON_NAME,
@@ -14,6 +14,7 @@ import type { PlayerState } from '../game/rules';
 interface RoyalPassModalProps {
   open: boolean;
   onClose: () => void;
+  onBackToMenu?: () => void;
   player: PlayerState;
   onClaimReward: (tier: number, track: 'free' | 'royal') => void;
   onClaimAll: () => void;
@@ -23,6 +24,7 @@ interface RoyalPassModalProps {
 export const RoyalPassModal: React.FC<RoyalPassModalProps> = ({
   open,
   onClose,
+  onBackToMenu,
   player,
   onClaimReward,
   onClaimAll,
@@ -56,13 +58,25 @@ export const RoyalPassModal: React.FC<RoyalPassModalProps> = ({
               モンスター討伐・災厄ボス撃破・ウィークリーミッション達成でパスXPを獲得し、全20ティアの豪華報酬を解放！
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="min-h-[44px] min-w-[44px] px-3 rounded-xl border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-sm shrink-0"
-          >
-            ✕
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {onBackToMenu && (
+              <button
+                type="button"
+                onClick={onBackToMenu}
+                className="min-h-[44px] px-3 rounded-xl border border-amber-400/50 bg-amber-500/10 hover:bg-amber-500/20 text-amber-200 font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4 shrink-0" />
+                <span>戻る</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="min-h-[44px] min-w-[44px] px-3 rounded-xl border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-sm shrink-0 cursor-pointer"
+            >
+              ✕
+            </button>
+          </div>
         </div>
 
         {/* Tier & Status Summary */}

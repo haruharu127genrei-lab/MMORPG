@@ -264,11 +264,57 @@ export interface PlayerState {
   } | null;
   defeatedCalamityBossIds?: Record<string, number>;
   refundedCashoutIds?: string[];
+  loginBonusState?: {
+    lastDailyDateKey: string | null;
+    dailyStreak: number;
+    totalLoginDays: number;
+    lastDailyRouletteSlotId: string | null;
+    beginnerDaysDelivered: number;
+    lastBeginnerDateKey: string | null;
+    beginnerCompleted: boolean;
+  } | null;
+  presentBoxItems?: Array<{
+    id: string;
+    category:
+      | 'daily_login'
+      | 'beginner_login'
+      | 'compensation_all'
+      | 'compensation_individual'
+      | 'system';
+    title: string;
+    message: string;
+    sender: string;
+    rewards: {
+      gold?: number;
+      stones?: number;
+      equipShards?: number;
+      casinoCoins?: number;
+      guildMedals?: number;
+      combatItems?: Record<string, number>;
+      titleUnlock?: string;
+    };
+    createdAt: string;
+    expiresAt?: string | null;
+    claimedAt?: string | null;
+    compensationId?: string;
+  }>;
+  claimedCompensationIds?: string[];
+  nameRegistered?: boolean;
+  linkedGoogleAccount?: LinkedGoogleAccountRecord | null;
   buff: {
     name: string;
     atkBonus: number;
     critBonus: number;
   } | null;
+}
+
+export interface LinkedGoogleAccountRecord {
+  uid: string;
+  email: string | null;
+  displayName: string | null;
+  linkedAt: string;
+  lastLoginAt: string;
+  loginCount: number;
 }
 
 export type ShopSpecialtyId = 'weapon' | 'alchemy' | 'gourmet' | 'jewel' | string;

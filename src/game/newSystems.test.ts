@@ -39,6 +39,33 @@ import {
   getBillingProductById,
   validateCasinoCashoutInput,
 } from './billing';
+import {
+  BEGINNER_LOGIN_DAYS,
+  BEGINNER_LOGIN_MIN_GOLD,
+  BEGINNER_LOGIN_TOTAL_DAYS,
+  DAILY_LOGIN_BASE_GOLD,
+  DAILY_LOGIN_ROULETTE_SLOTS,
+  ServerCompensationRecord,
+  canSpinDailyLoginRoulette,
+  claimAllPresentBoxItems,
+  claimPresentBoxItem,
+  deliverBeginnerLoginDayToPresentBox,
+  doesCompensationMatchPlayer,
+  getNextDeliverableBeginnerDay,
+  getUnclaimedPresentCount,
+  mergeServerCompensationsIntoPresentBox,
+  spinDailyLoginRouletteToPresentBox,
+  validateCompensationPayload,
+} from './loginBonusAndPresents';
+import { sanitizePlayerState } from './saveStorage';
+import {
+  PLAYER_NAME_MAX_LENGTH,
+  buildLinkedGoogleAccountRecord,
+  maskEmailForDisplay,
+  sanitizePlayerNameInput,
+  suggestPlayerNameFromGoogle,
+  validatePlayerName,
+} from './playerProfile';
 
 test('25 Calamity Bosses catalog integrity and chaotic gimmicks', () => {
   assert.equal(CALAMITY_BOSSES.length, 25);
@@ -215,3 +242,257 @@ test('Casino Coin -> KaroPay 50:50 break-even cashout calibration and validation
   const badRecipient = validateCasinoCashoutInput(1000, '<script>alert(1)</script>');
   assert.equal(badRecipient.valid, false);
 });
+
+test('Daily Login Bonus awards guaranteed 100G + roulette reward into Present Box once per day', () => {
+  assert.equal(DAILY_LOGIN_BASE_GOLD, 100);
+  assert.ok(DAILY_LOGIN_ROULETTE_SLOTS.length >= 6);
+
+  let player = createInitialPlayerState();
+  const day1 = '2026-12-08';
+  assert.equal(canSpinDailyLoginRoulette(player, day1), true);
+
+  const forcedSlot = DAILY_LOGIN_ROULETTE_SLOTS.find((s) => s.id === 'roulette_shards_10')!;
+  assert.ok(forcedSlot);
+  const spinRes = spinDailyLoginRouletteToPresentBox(player, day1, () => 0.5, forcedSlot);
+  assert.equal(spinRes.ok, true);
+  assert.ok(spinRes.present);
+  assert.equal(spinRes.present!.category, 'daily_login');
+  assert.equal(
+    spinRes.present!.rewards.gold,
+    DAILY_LOGIN_BASE_GOLD + (forcedSlot.rewards.gold || 0)
+  );
+  assert.equal(spinRes.present!.rewards.equipShards, forcedSlot.rewards.equipShards);
+
+  player = spinRes.updatedPlayer;
+  assert.equal(canSpinDailyLoginRoulette(player, day1), false);
+  assert.equal(getUnclaimedPresentCount(player), 1);
+
+  // Second spin on the same day must be rejected
+  const dupSpin = spinDailyLoginRouletteToPresentBox(player, day1, () => 0.5, forcedSlot);
+  assert.equal(dupSpin.ok, false);
+
+  // Next day increments streak and allows spinning again
+  const day2 = '2026-12-09';
+  assert.equal(canSpinDailyLoginRoulette(player, day2), true);
+  const jackpotSlot = DAILY_LOGIN_ROULETTE_SLOTS.find((s) => s.id === 'roulette_jackpot')!;
+  assert.ok(jackpotSlot);
+  const spin2 = spinDailyLoginRouletteToPresentBox(player, day2, () => 0.5, jackpotSlot);
+  assert.equal(spin2.ok, true);
+  assert.equal(spin2.present!.rewards.gold, DAILY_LOGIN_BASE_GOLD + (jackpotSlot.rewards.gold || 0));
+  assert.equal(spin2.present!.rewards.stones, jackpotSlot.rewards.stones);
+  assert.equal(spin2.updatedPlayer.loginBonusState?.dailyStreak, 2);
+});
+
+test('7-Day Beginner Login Bonus gives at least 300G every day and unlocks Day 7 title via Present Box', () => {
+  assert.equal(BEGINNER_LOGIN_TOTAL_DAYS, 7);
+  assert.equal(BEGINNER_LOGIN_DAYS.length, 7);
+  assert.equal(BEGINNER_LOGIN_MIN_GOLD, 300);
+
+  for (let i = 0; i < BEGINNER_LOGIN_DAYS.length; i++) {
+    const def = BEGINNER_LOGIN_DAYS[i];
+    assert.equal(def.day, i + 1);
+    assert.ok(
+      (def.rewards.gold || 0) >= 300,
+      `Beginner Day ${def.day} must award at least 300G`
+    );
+  }
+
+  let player = createInitialPlayerState();
+  for (let d = 1; d <= 7; d++) {
+    const dateKey = `2026-12-${String(10 + d).padStart(2, '0')}`;
+    assert.equal(getNextDeliverableBeginnerDay(player, dateKey)?.day, d);
+
+    const deliverRes = deliverBeginnerLoginDayToPresentBox(player, dateKey);
+    assert.equal(deliverRes.ok, true);
+    assert.equal(deliverRes.dayDef?.day, d);
+    assert.ok((deliverRes.present!.rewards.gold || 0) >= 300);
+    player = deliverRes.updatedPlayer;
+
+    // Cannot deliver a second beginner day on the same calendar date
+    assert.equal(getNextDeliverableBeginnerDay(player, dateKey), null);
+    const sameDayRetry = deliverBeginnerLoginDayToPresentBox(player, dateKey);
+    assert.equal(sameDayRetry.ok, false);
+  }
+
+  // All 7 days delivered -> no more deliverable days
+  assert.equal(getNextDeliverableBeginnerDay(player, '2026-12-25'), null);
+  assert.equal(getUnclaimedPresentCount(player), 7);
+
+  // Claim all 7 beginner bonuses from Present Box
+  const goldBefore = player.gold;
+  const claimAll = claimAllPresentBoxItems(player);
+  assert.equal(claimAll.claimedCount, 7);
+  assert.ok(claimAll.updatedPlayer.gold >= goldBefore + 300 * 7);
+  assert.equal(getUnclaimedPresentCount(claimAll.updatedPlayer), 0);
+  assert.ok((claimAll.updatedPlayer.unlockedTitles || []).includes('新星の開拓者'));
+});
+
+test('Operator Compensation validation, all vs individual targeting, Present Box merge, and idempotent claim', () => {
+  // Reject invalid individual compensation missing target
+  const missingTarget = validateCompensationPayload({
+    scope: 'individual',
+    title: '個別補填',
+    message: 'テスト補填',
+    rewards: { gold: 500 },
+  });
+  assert.equal(missingTarget.valid, false);
+
+  // Reject zero-reward compensation
+  const emptyRewards = validateCompensationPayload({
+    scope: 'all',
+    title: '無報酬テスト',
+    message: 'テスト',
+    rewards: { gold: 0, stones: 0 },
+  });
+  assert.equal(emptyRewards.valid, false);
+
+  // Valid all-player compensation
+  const validAll = validateCompensationPayload({
+    scope: 'all',
+    title: 'メンテナンス補填',
+    message: 'ご協力ありがとうございます',
+    rewards: { gold: 500, stones: 5, equipShards: 10 },
+  });
+  assert.equal(validAll.valid, true);
+
+  // Valid individual compensation
+  const validInd = validateCompensationPayload({
+    scope: 'individual',
+    targetPlayerName: 'Alice',
+    title: '個別お詫び補填',
+    message: '不具合補填です',
+    rewards: { gold: 1200, casinoCoins: 50, combatItems: { item_hi_potion: 3 } },
+  });
+  assert.equal(validInd.valid, true);
+
+  const compAll: ServerCompensationRecord = {
+    id: 'comp_all_001',
+    scope: 'all',
+    targetPlayerName: null,
+    targetPlayerUid: null,
+    title: validAll.sanitized!.title,
+    message: validAll.sanitized!.message,
+    rewards: validAll.sanitized!.rewards,
+    createdAt: '2026-12-08T10:00:00.000Z',
+    expiresAt: null,
+    createdBy: 'admin',
+    revoked: false,
+  };
+  const compAlice: ServerCompensationRecord = {
+    id: 'comp_ind_alice',
+    scope: 'individual',
+    targetPlayerName: 'Alice',
+    targetPlayerUid: null,
+    title: validInd.sanitized!.title,
+    message: validInd.sanitized!.message,
+    rewards: validInd.sanitized!.rewards,
+    createdAt: '2026-12-08T10:05:00.000Z',
+    expiresAt: null,
+    createdBy: 'admin',
+    revoked: false,
+  };
+  const compRevoked: ServerCompensationRecord = {
+    ...compAll,
+    id: 'comp_revoked',
+    revoked: true,
+  };
+
+  // Targeting isolation: Bob only sees compAll, Alice sees compAll + compAlice, neither sees revoked
+  assert.equal(doesCompensationMatchPlayer(compAll, 'Bob'), true);
+  assert.equal(doesCompensationMatchPlayer(compAlice, 'Bob'), false);
+  assert.equal(doesCompensationMatchPlayer(compAlice, 'alice'), true); // case-insensitive
+  assert.equal(doesCompensationMatchPlayer(compRevoked, 'Alice'), false);
+
+  let alice = { ...createInitialPlayerState(), name: 'Alice' };
+  const merged1 = mergeServerCompensationsIntoPresentBox(alice, [compAll, compAlice, compRevoked]);
+  assert.equal(merged1.newlyAddedCount, 2);
+  alice = merged1.updatedPlayer;
+  assert.equal(getUnclaimedPresentCount(alice), 2);
+
+  // Re-merging same compensations does not create duplicates
+  const mergedDup = mergeServerCompensationsIntoPresentBox(alice, [compAll, compAlice]);
+  assert.equal(mergedDup.newlyAddedCount, 0);
+
+  // Claim individual present & verify rewards + idempotency
+  const alicePresentId = alice.presentBoxItems!.find(
+    (item) => item.compensationId === 'comp_ind_alice'
+  )!.id;
+  const goldBefore = alice.gold;
+  const potionsBefore = alice.combatItems?.item_hi_potion || 0;
+  const claimRes = claimPresentBoxItem(alice, alicePresentId);
+  assert.equal(claimRes.ok, true);
+  alice = claimRes.updatedPlayer;
+  assert.equal(alice.gold, goldBefore + 1200);
+  assert.equal(alice.combatItems?.item_hi_potion, potionsBefore + 3);
+  assert.ok(alice.claimedCompensationIds?.includes('comp_ind_alice'));
+
+  // Double-claim rejected & re-sync after claim does not re-add claimed compensation
+  assert.equal(claimPresentBoxItem(alice, alicePresentId).ok, false);
+  assert.equal(
+    mergeServerCompensationsIntoPresentBox(alice, [compAll, compAlice]).newlyAddedCount,
+    0
+  );
+
+  // Save sanitization preserves loginBonusState, presentBoxItems, and claimedCompensationIds
+  const sanitized = sanitizePlayerState(alice);
+  assert.equal(sanitized.presentBoxItems?.length, 2);
+  assert.ok(sanitized.claimedCompensationIds?.includes('comp_ind_alice'));
+});
+
+test('Initial player name validation and lightweight Google login account persistence', () => {
+  // Reject blank or whitespace-only names
+  assert.equal(validatePlayerName('').valid, false);
+  assert.equal(validatePlayerName('   ').valid, false);
+
+  // Reject unsafe script/HTML characters and over-length names
+  assert.equal(validatePlayerName('<script>').valid, false);
+  assert.equal(validatePlayerName('a'.repeat(PLAYER_NAME_MAX_LENGTH + 1)).valid, false);
+  assert.equal(sanitizePlayerNameInput('  <b>カイト</b>  '), 'bカイトb');
+
+  // Accept valid Japanese / alphanumeric player names
+  const validName = validatePlayerName('  カイト_01  ');
+  assert.equal(validName.valid, true);
+  assert.equal(validName.sanitized, 'カイト_01');
+
+  // Email masking and Google display name suggestion
+  assert.equal(maskEmailForDisplay('hero.player@gmail.com'), 'he***@gmail.com');
+  assert.equal(suggestPlayerNameFromGoogle('Sakura Knight', 'sakura@gmail.com'), 'Sakura Knight');
+  assert.equal(suggestPlayerNameFromGoogle('', 'adventurer99@gmail.com'), 'adventurer99');
+
+  // Lightweight Google login record creation, server profile merge, and saveStorage round-trip
+  const firstLink = buildLinkedGoogleAccountRecord(
+    null,
+    { uid: 'uid_google_123', email: 'hero@gmail.com', displayName: 'Hero' },
+    null,
+    '2026-12-08T01:00:00.000Z'
+  );
+  assert.equal(firstLink.uid, 'uid_google_123');
+  assert.equal(firstLink.loginCount, 1);
+  assert.equal(firstLink.linkedAt, '2026-12-08T01:00:00.000Z');
+
+  const secondLink = buildLinkedGoogleAccountRecord(
+    firstLink,
+    { uid: 'uid_google_123', email: 'hero@gmail.com', displayName: 'Hero' },
+    {
+      uid: 'uid_google_123',
+      firstLoginAt: '2026-12-08T01:00:00.000Z',
+      lastLoginAt: '2026-12-08T05:00:00.000Z',
+      loginCount: 3,
+    }
+  );
+  assert.equal(secondLink.linkedAt, '2026-12-08T01:00:00.000Z');
+  assert.equal(secondLink.loginCount, 3);
+
+  const savedPlayer = sanitizePlayerState({
+    ...createInitialPlayerState(),
+    name: validName.sanitized,
+    nameRegistered: true,
+    linkedGoogleAccount: secondLink,
+  });
+  assert.equal(savedPlayer.name, 'カイト_01');
+  assert.equal(savedPlayer.nameRegistered, true);
+  assert.equal(savedPlayer.linkedGoogleAccount?.uid, 'uid_google_123');
+  assert.equal(savedPlayer.linkedGoogleAccount?.loginCount, 3);
+});
+
+
