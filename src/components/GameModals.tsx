@@ -1,6 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import {
+  AuctionListing,
+  AUCTION_DURATION_OPTIONS_MIN,
+  formatAuctionRemaining,
+  getMinimumNextBid,
+} from '../game/tradeAndAuction';
+import {
+  AUTHENTIC_MATERIAL_BY_NAME,
   PlayerState,
   PartyMember,
   DifficultyId,
@@ -244,7 +251,29 @@ interface GameModalsProps {
   onStartLabyrinthFloor: (floor: number) => void;
   onResetLabyrinthDungeon: (resetHighestRecord?: boolean) => void;
   onExecutePlayerTrade: (offer: PlayerTradeOffer) => void;
+  onCancelPlayerTrade?: (offer: PlayerTradeOffer) => void;
   onListBagItemForTrade: (item: EquipmentItem, priceGold: number, priceShards: number) => void;
+  auctions?: AuctionListing[];
+  exchangeActorKey?: string;
+  exchangeSyncing?: boolean;
+  onRefreshExchange?: () => void;
+  onCreateEquipmentAuction?: (
+    item: EquipmentItem,
+    startPriceGold: number,
+    buyoutPriceGold: number,
+    durationMinutes: number
+  ) => void;
+  onCreateMaterialAuction?: (
+    materialName: string,
+    quantity: number,
+    startPriceGold: number,
+    buyoutPriceGold: number,
+    durationMinutes: number
+  ) => void;
+  onPlaceAuctionBid?: (listing: AuctionListing, bidAmount: number) => void;
+  onBuyoutAuction?: (listing: AuctionListing) => void;
+  onCancelAuction?: (listing: AuctionListing) => void;
+  onSettleAuction?: (listing: AuctionListing) => void;
   onPurchaseLandShop: (
     plotId: string,
     shopName: string,
@@ -361,6 +390,7 @@ interface GameModalsProps {
   onSendCoopStamp: (stamp: CoopQuickStamp) => void;
   playerPos: { x: number; z: number };
   onWarpToLandmark: (landmark: WorldLandmarkDefinition) => void;
+  onPinLandmark: (landmark: WorldLandmarkDefinition) => void;
   onClaimDailyMission: (missionId: string) => void;
 }
 
@@ -425,7 +455,18 @@ const GameModalsInner: React.FC<GameModalsProps> = ({
   onStartLabyrinthFloor,
   onResetLabyrinthDungeon,
   onExecutePlayerTrade,
+  onCancelPlayerTrade,
   onListBagItemForTrade,
+  auctions = [],
+  exchangeActorKey = 'adv_local',
+  exchangeSyncing = false,
+  onRefreshExchange,
+  onCreateEquipmentAuction,
+  onCreateMaterialAuction,
+  onPlaceAuctionBid,
+  onBuyoutAuction,
+  onCancelAuction,
+  onSettleAuction,
   onPurchaseLandShop,
   onUpgradeShop,
   onCollectShopRevenue,
@@ -507,6 +548,7 @@ const GameModalsInner: React.FC<GameModalsProps> = ({
   onSendCoopStamp,
   playerPos,
   onWarpToLandmark,
+  onPinLandmark,
   onClaimDailyMission,
 }) => {
   const [blacksmithTab, setBlacksmithTab] = useState<
@@ -536,10 +578,37 @@ const GameModalsInner: React.FC<GameModalsProps> = ({
     'all' | 'village' | 'biome' | 'dungeon' | 'event'
   >('all');
 
-  // Market / P2P Trade / Land & Shop / Life Fulfillment sub-tabs
-  const [marketTab, setMarketTab] = useState<'stall' | 'trade' | 'landshop' | 'fulfillment'>(
-    'stall'
-  );
+  // Market / Auction House / P2P Trade / Land & Shop / Life Fulfillment sub-tabs
+  const [marketTab, setMarketTab] = useState<
+    'stall' | 'auction' | 'trade' | 'landshop' | 'fulfillment'
+  >('stall');
+  const [auctionNowMs, setAuctionNowMs] = useState<number>(() => Date.now());
+  const [auctionFilter, setAuctionFilter] = useState<'all' | 'equipment' | 'material' | 'mine'>('all');
+  const [auctionSort, setAuctionSort] = useState<'ending' | 'price_asc' | 'price_desc'>('ending');
+  const [auctionSearch, setAuctionSearch] = useState<string>('');
+  const [auctionBidInputs, setAuctionBidInputs] = useState<Record<string, string>>({});
+  const [auctionCreateMode, setAuctionCreateMode] = useState<'equipment' | 'material'>('equipment');
+  const [auctionSelectedItemId, setAuctionSelectedItemId] = useState<string>('');
+  const [auctionSelectedMat, setAuctionSelectedMat] = useState<string>('');
+  const [auctionMatQty, setAuctionMatQty] = useState<number>(1);
+  const [auctionStartPrice, setAuctionStartPrice] = useState<string>('1200');
+  const [auctionBuyoutPrice, setAuctionBuyoutPrice] = useState<string>('2800');
+  const [auctionDurationMin, setAuctionDurationMin] = useState<number>(30);
+
+  // Improved P2P Trade filters & custom price state
+  const [tradeSearch, setTradeSearch] = useState<string>('');
+  const [tradeSlotFilter, setTradeSlotFilter] = useState<'all' | EquipmentSlot>('all');
+  const [tradeSort, setTradeSort] = useState<'default' | 'price_asc' | 'price_desc'>('default');
+  const [tradeCustomGold, setTradeCustomGold] = useState<Record<string, string>>({});
+  const [tradeCustomShards, setTradeCustomShards] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    if (activeModal !== 'market') return;
+    setAuctionNowMs(Date.now());
+    const id = window.setInterval(() => setAuctionNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [activeModal]);
+
   const [newShopName, setNewShopName] = useState('星辰のアトリエ');
   const [newShopSpecialty, setNewShopSpecialty] =
     useState<PlayerOwnedShop['specialty']>('weapon');
@@ -1367,27 +1436,29 @@ const GameModalsInner: React.FC<GameModalsProps> = ({
                 );
               })()}
 
-              {/* Direct Material Equipment Crafting (No Minigame) */}
+              {/* Direct Material Equipment Crafting (Authentic Multi-Material Recipes) */}
               {blacksmithTab === 'craft_gear' && (() => {
                 const activeTier =
                   FORGE_CRAFT_TIERS.find((t) => t.id === selectedForgeTier) ||
                   FORGE_CRAFT_TIERS[0];
-                const heldOre = materials['青銅の鉱脈'] || 0;
-                const heldCrystal = materials['星辰の魔晶石'] || 0;
-                const canCraftGear =
-                  player.gold >= activeTier.goldCost &&
-                  heldOre >= activeTier.oreCost &&
-                  heldCrystal >= activeTier.crystalCost;
+                const canAffordTier = (tier: typeof activeTier) =>
+                  player.gold >= tier.goldCost &&
+                  tier.requiredMaterials.every((req) => (materials[req.name] || 0) >= req.count);
+                const canCraftGear = canAffordTier(activeTier);
                 return (
                   <div data-testid="forge-direct-craft-panel" className="space-y-3">
                     <div className="bg-slate-900 border border-emerald-500/50 p-3.5 rounded-xl space-y-3">
-                      <div className="flex justify-between items-center">
+                      <div className="flex flex-wrap justify-between items-center gap-1">
                         <span className="text-xs font-extrabold text-emerald-300">
-                          ⚒️ 素材鍛造クラフト（部位とランクを選んで直接作成）
+                          ⚒️ 本格素材鍛造クラフト（討伐遺品＋採取素材から武具を鍛造）
                         </span>
                         <span className="text-[11px] text-slate-400 font-mono-num">
-                          所持: 鉱脈×{heldOre} · 魔晶石×{heldCrystal} · バッグ{(player.equipmentBag || []).length}/24
+                          所持金: {player.gold.toLocaleString()} G · バッグ{(player.equipmentBag || []).length}/24
                         </span>
+                      </div>
+
+                      <div className="text-[10px] text-amber-200/90 bg-amber-950/35 border border-amber-500/30 rounded-lg px-2.5 py-1.5">
+                        💡 装備ドロップ率が調整され、モンスター・ボスから落ちる<strong>クラフト遺品</strong>の入手率が上昇しました。蜂系・動物系・迷宮・ボスの希少素材を集めて高ランク武具を鍛造しましょう！
                       </div>
 
                       <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
@@ -1409,10 +1480,7 @@ const GameModalsInner: React.FC<GameModalsProps> = ({
 
                       <div className="space-y-2">
                         {FORGE_CRAFT_TIERS.map((tier) => {
-                          const affordable =
-                            player.gold >= tier.goldCost &&
-                            heldOre >= tier.oreCost &&
-                            heldCrystal >= tier.crystalCost;
+                          const affordable = canAffordTier(tier);
                           const isSelected = selectedForgeTier === tier.id;
                           return (
                             <div
@@ -1428,19 +1496,48 @@ const GameModalsInner: React.FC<GameModalsProps> = ({
                                 <span className="text-xs font-extrabold text-white">
                                   {tier.label}
                                 </span>
-                                <span className="text-[11px] font-mono-num text-amber-300 font-bold">
-                                  {tier.goldCost.toLocaleString()} G · 青銅の鉱脈×{tier.oreCost}
-                                  {tier.crystalCost > 0 ? ` · 星辰の魔晶石×${tier.crystalCost}` : ''}
+                                <span
+                                  className={`text-[11px] font-mono-num font-bold ${
+                                    player.gold >= tier.goldCost ? 'text-amber-300' : 'text-rose-400'
+                                  }`}
+                                >
+                                  費用: {tier.goldCost.toLocaleString()} G
                                 </span>
                               </div>
-                              <div className="flex justify-between items-center mt-1 gap-2">
-                                <span className="text-[11px] text-slate-400">{tier.desc}</span>
+                              <div className="text-[11px] text-slate-400 mt-0.5">{tier.desc}</div>
+                              <div className="flex flex-wrap gap-1.5 mt-2">
+                                {tier.requiredMaterials.map((req) => {
+                                  const owned = materials[req.name] || 0;
+                                  const enough = owned >= req.count;
+                                  const meta = AUTHENTIC_MATERIAL_BY_NAME[req.name];
+                                  return (
+                                    <span
+                                      key={req.name}
+                                      title={meta ? `入手先: ${meta.sourceHint}` : req.name}
+                                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-mono-num ${
+                                        enough
+                                          ? 'bg-emerald-950/70 border-emerald-500/40 text-emerald-200'
+                                          : 'bg-rose-950/50 border-rose-500/40 text-rose-300'
+                                      }`}
+                                    >
+                                      <span>{meta?.icon || '🪨'} {req.name}</span>
+                                      <strong className="font-bold">
+                                        {owned}/{req.count}
+                                      </strong>
+                                    </span>
+                                  );
+                                })}
+                              </div>
+                              <div className="flex justify-between items-center mt-1.5 gap-2">
+                                <span className="text-[10px] text-sky-300/90">
+                                  補正: ATK+{tier.bonusAtk} / HP+{tier.bonusHp} · 排出: {tier.rarityPool[0]}〜{tier.rarityPool[tier.rarityPool.length - 1]}
+                                </span>
                                 <span
                                   className={`text-[10px] font-bold shrink-0 ${
                                     affordable ? 'text-emerald-300' : 'text-rose-400'
                                   }`}
                                 >
-                                  {affordable ? '作成可能' : '素材/G不足'}
+                                  {affordable ? '✓ 鍛造可能' : '素材/G不足'}
                                 </span>
                               </div>
                             </div>
@@ -1457,7 +1554,7 @@ const GameModalsInner: React.FC<GameModalsProps> = ({
                       >
                         {canCraftGear
                           ? `⚒️ ${getEquipmentSlotLabel(craftSlot)}を【${activeTier.label}】でクラフトする！`
-                          : `必要素材 (${activeTier.goldCost.toLocaleString()}G / 鉱脈×${activeTier.oreCost}${activeTier.crystalCost > 0 ? ` / 魔晶石×${activeTier.crystalCost}` : ''}) が不足しています`}
+                          : `【${activeTier.label}】の必要素材またはゴールドが不足しています`}
                       </button>
                     </div>
                   </div>
@@ -1472,9 +1569,7 @@ const GameModalsInner: React.FC<GameModalsProps> = ({
       {activeModal === 'life' && (() => {
         const alchemy = getAlchemyProgress(player);
         const activeRecipe = RECIPES.find((r) => r.id === selectedRecipeId) || RECIPES[0];
-        const canCookActive =
-          alchemy.level >= (activeRecipe.unlockAlchemyLv || 1) &&
-          (materials[activeRecipe.requiredMaterial] || 0) >= activeRecipe.requiredCount;
+        const canCookActive = getMaxCraftableCount(player, materials, activeRecipe) > 0;
         const unlockedByLv = alchemy.level >= (activeRecipe.unlockAlchemyLv || 1);
         return (
           <div
@@ -1542,7 +1637,7 @@ const GameModalsInner: React.FC<GameModalsProps> = ({
                   </span>
                 </div>
 
-                <div className="bg-slate-950 border border-slate-800 rounded-lg p-2.5 text-xs space-y-1">
+                <div className="bg-slate-950 border border-slate-800 rounded-lg p-2.5 text-xs space-y-1.5">
                   <div className="flex justify-between items-center">
                     <strong className="text-amber-300">{activeRecipe.name}</strong>
                     {!unlockedByLv && (
@@ -1552,6 +1647,28 @@ const GameModalsInner: React.FC<GameModalsProps> = ({
                     )}
                   </div>
                   <div className="text-[11px] text-slate-300">{activeRecipe.effectText}</div>
+                  {activeRecipe.extraMaterials && activeRecipe.extraMaterials.length > 0 && (
+                    <div className="flex flex-wrap gap-1 pt-0.5">
+                      {[
+                        { name: activeRecipe.requiredMaterial, count: activeRecipe.requiredCount },
+                        ...activeRecipe.extraMaterials,
+                      ].map((req) => {
+                        const owned = materials[req.name] || 0;
+                        return (
+                          <span
+                            key={req.name}
+                            className={`text-[10px] px-1.5 py-0.5 rounded border font-mono-num ${
+                              owned >= req.count
+                                ? 'bg-emerald-950/70 border-emerald-500/40 text-emerald-200'
+                                : 'bg-rose-950/50 border-rose-500/40 text-rose-300'
+                            }`}
+                          >
+                            {req.name} {owned}/{req.count}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
 
                 {(() => {
@@ -2134,19 +2251,23 @@ const GameModalsInner: React.FC<GameModalsProps> = ({
               </button>
             </div>
 
-            {/* 4 Sub-Tabs */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 mb-3 shrink-0">
+            {/* 5 Sub-Tabs: Stall / Auction House / P2P Trade / My Shop / Fulfillment */}
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 mb-3 shrink-0">
               {[
-                { id: 'stall' as const, label: '⛺ 自由露店マーケット' },
-                { id: 'trade' as const, label: `🤝 プレイヤー間トレード (${p2pTrades.length})` },
-                { id: 'landshop' as const, label: `🏪 土地購入・マイショップ (${ownedShops.length}/4)` },
+                { id: 'stall' as const, label: '⛺ 自由露店' },
+                {
+                  id: 'auction' as const,
+                  label: `🔨 オークション (${auctions.filter((a) => a.status === 'active').length})`,
+                },
+                { id: 'trade' as const, label: `🤝 トレード (${p2pTrades.length})` },
+                { id: 'landshop' as const, label: `🏪 マイショップ (${ownedShops.length}/4)` },
                 { id: 'fulfillment' as const, label: `🌟 充実制 (Lv.${fulfillmentInfo.rankLevel})` },
               ].map((t) => (
                 <button
                   key={t.id}
                   type="button"
                   onClick={() => setMarketTab(t.id)}
-                  className={`py-2 px-2 rounded-lg text-[11px] font-bold cursor-pointer transition ${
+                  className={`py-2 px-1.5 rounded-lg text-[11px] font-bold cursor-pointer transition whitespace-nowrap ${
                     marketTab === t.id
                       ? 'bg-amber-500 text-slate-950'
                       : 'bg-slate-900 text-slate-300 hover:bg-slate-800 border border-slate-800'
@@ -2211,125 +2332,708 @@ const GameModalsInner: React.FC<GameModalsProps> = ({
                 </div>
               )}
 
-              {/* Sub-Tab 2: Player-to-Player (P2P) Equipment Trade Exchange */}
-              {marketTab === 'trade' && (
-                <div className="space-y-3">
-                  <div className="bg-slate-900 border border-cyan-500/40 p-3 rounded-xl">
-                    <div className="flex justify-between items-center mb-1">
-                      <span className="text-xs font-bold text-cyan-300">
-                        🤝 プレイヤー間トレード取引所（高レアリティ・エンチャント刻印装備の直接取引）
-                      </span>
-                      <span className="text-[11px] text-emerald-300 font-mono-num">
-                        累計成立: {player.tradeCompletedCount || 0}回 (充実度+{(player.tradeCompletedCount || 0) * 18}pt)
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-slate-300">
-                      他プレイヤーが出品したSS〜レジェンド装備をゴールド＆装備結晶でトレード入手するか、自分のバッグ内装備を出品して即座に取引成立させられます（SQLデータベース同期対応）。
-                    </p>
-                  </div>
+              {/* Sub-Tab 2: Full Auction House (競売・入札・即決・出品・精算) */}
+              {marketTab === 'auction' && (() => {
+                const q = auctionSearch.trim().toLowerCase();
+                const ownedMaterialEntries = Object.entries(materials).filter(([, c]) => c > 0);
+                const selectedEquipForAuction =
+                  bagItems.find((b) => b.id === auctionSelectedItemId) || bagItems[0] || null;
+                const selectedMatNameForAuction =
+                  ownedMaterialEntries.find(([n]) => n === auctionSelectedMat)?.[0] ||
+                  ownedMaterialEntries[0]?.[0] ||
+                  '';
+                const selectedMatOwnedCount = selectedMatNameForAuction
+                  ? materials[selectedMatNameForAuction] || 0
+                  : 0;
 
-                  <div className="space-y-2">
-                    {p2pTrades.map((offer) => {
-                      const rInfo = getEquipmentRarityInfo(offer.item.rarity);
-                      const canAfford =
-                        player.gold >= offer.priceGold &&
-                        (player.equipShards || 0) >= offer.priceShards;
-                      return (
-                        <div
-                          key={offer.id}
-                          className="bg-slate-900 border border-slate-800 p-3 rounded-xl flex flex-wrap sm:flex-nowrap justify-between items-center gap-2"
+                const filteredAuctions = auctions
+                  .filter((a) => {
+                    if (a.status === 'cancelled') return false;
+                    if (auctionFilter === 'equipment' && a.kind !== 'equipment') return false;
+                    if (auctionFilter === 'material' && a.kind !== 'material') return false;
+                    if (
+                      auctionFilter === 'mine' &&
+                      a.sellerKey !== exchangeActorKey &&
+                      a.highestBidderKey !== exchangeActorKey
+                    ) {
+                      return false;
+                    }
+                    if (q) {
+                      const hay = `${a.item?.baseName || ''} ${a.materialName || ''} ${a.sellerName} ${a.desc}`.toLowerCase();
+                      if (!hay.includes(q)) return false;
+                    }
+                    return true;
+                  })
+                  .sort((a, b) => {
+                    if (auctionSort === 'price_asc') return a.currentBidGold - b.currentBidGold;
+                    if (auctionSort === 'price_desc') return b.currentBidGold - a.currentBidGold;
+                    return a.endsAt - b.endsAt;
+                  });
+
+                return (
+                  <div data-testid="auction-house-panel" className="space-y-3">
+                    <div className="bg-slate-900 border border-amber-500/40 p-3 rounded-xl space-y-2">
+                      <div className="flex flex-wrap justify-between items-center gap-2">
+                        <span className="text-xs font-extrabold text-amber-300">
+                          🔨 エセリア大オークション（装備・希少クラフト遺品の入札 ＆ 即決取引）
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onRefreshExchange?.()}
+                          disabled={exchangeSyncing}
+                          className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[10px] font-bold text-sky-300 cursor-pointer"
                         >
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span
-                                className={`px-1.5 py-0.5 rounded border text-[10px] font-extrabold ${rInfo.badgeClass}`}
-                              >
-                                {rInfo.label}
-                              </span>
-                              <span className="text-xs font-bold text-white">
-                                {offer.item.baseName}
-                              </span>
-                              <span className="text-[10px] text-amber-300">
-                                出品: {offer.sellerName}
-                              </span>
-                            </div>
-                            <div className="text-[10px] text-sky-300 font-mono-num mt-0.5">
-                              ATK+{offer.item.atkBonus} · 会心+{offer.item.critBonus}% · HP+{offer.item.maxHpBonus} · MP+{offer.item.maxMpBonus}
-                            </div>
-                            {(offer.item.enchants || []).length > 0 && (
-                              <div className="flex flex-wrap gap-1 mt-1">
-                                {(offer.item.enchants || []).map((enc, idx) => (
-                                  <span
-                                    key={idx}
-                                    className="text-[9px] px-1.5 py-0.5 rounded bg-purple-950 border border-purple-500/40 text-purple-200"
-                                  >
-                                    ✦ {enc.name}
-                                  </span>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                          <button
-                            type="button"
-                            disabled={!canAfford}
-                            onClick={() => onExecutePlayerTrade(offer)}
-                            className="px-3 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 font-extrabold text-xs cursor-pointer shrink-0 font-mono-num"
-                          >
-                            🤝 トレード成立
-                            <div className="text-[10px] font-bold">
-                              {offer.priceGold.toLocaleString()}G + 結晶{offer.priceShards}
-                            </div>
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
+                          {exchangeSyncing ? '同期中...' : '🔄 最新状態に更新'}
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-slate-300">
+                        希望の装備や希少素材に入札（残り1分以内の入札は自動延長）・即決購入が可能です。自分の装備やクラフト素材も自由に出品できます（成約手数料5%）。
+                      </p>
 
-                  {/* List own bag equipment for P2P trade */}
-                  <div className="bg-slate-900/90 border border-slate-800 p-3 rounded-xl">
-                    <div className="text-xs font-bold text-amber-300 mb-1.5">
-                      自分の所持バッグ装備をプレイヤー間トレードへ出品（即時買取ボーナス＆充実度+22pt）
+                      {/* Filter, Search, Sort bar */}
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                        {(
+                          [
+                            ['all', 'すべて'],
+                            ['equipment', '⚔️ 装備'],
+                            ['material', '🧰 クラフト素材'],
+                            ['mine', '⭐ 自分の出品・入札'],
+                          ] as const
+                        ).map(([id, label]) => (
+                          <button
+                            key={id}
+                            type="button"
+                            onClick={() => setAuctionFilter(id)}
+                            className={`px-2 py-1 rounded text-[10px] font-bold cursor-pointer ${
+                              auctionFilter === id
+                                ? 'bg-amber-500 text-slate-950'
+                                : 'bg-slate-950 text-slate-300 border border-slate-800 hover:border-slate-600'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                        <input
+                          type="text"
+                          value={auctionSearch}
+                          onChange={(e) => setAuctionSearch(e.target.value)}
+                          placeholder="名前・素材を検索..."
+                          className="flex-1 min-w-[120px] bg-slate-950 border border-slate-700 rounded px-2 py-1 text-[11px] text-white"
+                        />
+                        <select
+                          value={auctionSort}
+                          onChange={(e) => setAuctionSort(e.target.value as 'ending' | 'price_asc' | 'price_desc')}
+                          className="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-[11px] text-slate-200"
+                        >
+                          <option value="ending">終了が近い順</option>
+                          <option value="price_asc">現在価格が安い順</option>
+                          <option value="price_desc">現在価格が高い順</option>
+                        </select>
+                      </div>
                     </div>
-                    {bagItems.length === 0 ? (
-                      <div className="text-xs text-slate-400 py-2">
-                        出品可能なバッグ内予備装備がありません（鍛冶炉のガチャやモンスター討伐で入手できます）。
+
+                    {/* Auction Listings */}
+                    {filteredAuctions.length === 0 ? (
+                      <div className="text-center py-6 bg-slate-900/70 border border-slate-800 rounded-xl text-xs text-slate-400">
+                        条件に一致するオークション出品はありません。
                       </div>
                     ) : (
-                      <div className="space-y-1.5 max-h-40 overflow-y-auto">
-                        {bagItems.map((item) => {
-                          const rInfo = getEquipmentRarityInfo(item.rarity);
-                          const askGold = Math.round(item.sellValue * 1.45);
-                          const askShards = Math.max(2, rInfo.rankIndex + 1);
+                      <div className="space-y-2">
+                        {filteredAuctions.map((auc) => {
+                          const isEnded = auc.status !== 'active' || auctionNowMs >= auc.endsAt;
+                          const isMine = auc.sellerKey === exchangeActorKey;
+                          const isLeading = auc.highestBidderKey === exchangeActorKey && auc.bidCount > 0;
+                          const minNextBid = getMinimumNextBid(auc);
+                          const bidVal = Number(auctionBidInputs[auc.id] ?? minNextBid) || minNextBid;
+                          const canSettleWinner =
+                            isEnded && auc.bidCount > 0 && isLeading && !auc.settledByWinner;
+                          const canSettleSeller =
+                            isEnded && isMine && !auc.settledBySeller;
+                          const rInfo = auc.item ? getEquipmentRarityInfo(auc.item.rarity) : null;
+                          const matMeta = auc.materialName ? AUTHENTIC_MATERIAL_BY_NAME[auc.materialName] : null;
+
                           return (
                             <div
-                              key={item.id}
-                              className="flex justify-between items-center bg-slate-950 px-2.5 py-1.5 rounded border border-slate-800 text-xs"
+                              key={auc.id}
+                              className={`bg-slate-900 border p-3 rounded-xl space-y-2 ${
+                                isLeading
+                                  ? 'border-emerald-500/60'
+                                  : isMine
+                                  ? 'border-amber-500/50'
+                                  : 'border-slate-800'
+                              }`}
                             >
-                              <div className="flex items-center gap-1.5 truncate">
-                                <span
-                                  className={`px-1.5 py-0.5 rounded border text-[9px] font-extrabold ${rInfo.badgeClass}`}
-                                >
-                                  {rInfo.label}
-                                </span>
-                                <span className="text-white font-semibold truncate">
-                                  {item.baseName}
-                                </span>
+                              <div className="flex flex-wrap justify-between items-start gap-2">
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    {auc.kind === 'equipment' && rInfo && auc.item ? (
+                                      <>
+                                        <span className={`px-1.5 py-0.5 rounded border text-[10px] font-extrabold ${rInfo.badgeClass}`}>
+                                          {rInfo.label}
+                                        </span>
+                                        <span className="text-xs font-bold text-white">
+                                          {getEquipmentSlotIcon(auc.item.slot)} {auc.item.baseName}
+                                        </span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <span className="px-1.5 py-0.5 rounded border border-emerald-500/50 bg-emerald-950/70 text-emerald-200 text-[10px] font-extrabold">
+                                          {matMeta?.icon || '🧰'} 素材
+                                        </span>
+                                        <span className="text-xs font-bold text-white">
+                                          {auc.materialName} ×{auc.materialQuantity || 1}
+                                        </span>
+                                      </>
+                                    )}
+                                    {isMine && (
+                                      <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-950 border border-amber-500/50 text-amber-300 font-bold">
+                                        自分の出品
+                                      </span>
+                                    )}
+                                    {isLeading && (
+                                      <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-950 border border-emerald-500/50 text-emerald-300 font-bold">
+                                        最高額入札中
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  {auc.kind === 'equipment' && auc.item && (
+                                    <div className="text-[10px] text-sky-300 font-mono-num mt-0.5">
+                                      ATK+{auc.item.atkBonus} · 会心+{auc.item.critBonus}% · HP+{auc.item.maxHpBonus} · MP+{auc.item.maxMpBonus}
+                                    </div>
+                                  )}
+                                  <div className="text-[10px] text-slate-400 mt-0.5">
+                                    出品: {auc.sellerName} · {auc.desc}
+                                  </div>
+                                </div>
+
+                                <div className="text-right font-mono-num shrink-0">
+                                  <div className="text-[10px] text-slate-400">
+                                    残り:{' '}
+                                    <strong className={isEnded ? 'text-rose-400' : 'text-amber-300'}>
+                                      {isEnded ? (auc.status === 'sold' ? '落札済' : '終了') : formatAuctionRemaining(auc.endsAt, auctionNowMs)}
+                                    </strong>
+                                  </div>
+                                  <div className="text-xs font-extrabold text-amber-300">
+                                    現在: {auc.currentBidGold.toLocaleString()} G ({auc.bidCount}件)
+                                  </div>
+                                  <div className="text-[10px] text-emerald-300">
+                                    即決: {auc.buyoutPriceGold.toLocaleString()} G
+                                  </div>
+                                  {auc.highestBidderName && (
+                                    <div className="text-[9px] text-slate-400">
+                                      最高入札者: {auc.highestBidderName}
+                                    </div>
+                                  )}
+                                </div>
                               </div>
-                              <button
-                                type="button"
-                                onClick={() => onListBagItemForTrade(item, askGold, askShards)}
-                                className="px-2.5 py-1 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[10px] cursor-pointer shrink-0"
-                              >
-                                出品取引 (+{askGold.toLocaleString()}G &amp; 結晶+{askShards})
-                              </button>
+
+                              {/* Action Controls */}
+                              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-800/80">
+                                {!isEnded && !isMine && (
+                                  <div className="flex flex-wrap items-center gap-1.5 w-full justify-end">
+                                    <input
+                                      type="number"
+                                      min={minNextBid}
+                                      max={auc.buyoutPriceGold}
+                                      step={auc.minBidIncrement}
+                                      value={auctionBidInputs[auc.id] ?? String(minNextBid)}
+                                      onChange={(e) =>
+                                        setAuctionBidInputs((prev) => ({
+                                          ...prev,
+                                          [auc.id]: e.target.value,
+                                        }))
+                                      }
+                                      className="w-24 bg-slate-950 border border-slate-700 rounded px-2 py-1 text-[11px] font-mono-num text-white"
+                                    />
+                                    <button
+                                      type="button"
+                                      disabled={player.gold < minNextBid}
+                                      onClick={() => onPlaceAuctionBid?.(auc, bidVal)}
+                                      className="px-2.5 py-1.5 rounded bg-sky-600 hover:bg-sky-500 disabled:bg-slate-800 disabled:text-slate-500 text-white font-bold text-[11px] cursor-pointer font-mono-num"
+                                    >
+                                      🔨 入札 ({Math.max(minNextBid, bidVal).toLocaleString()}G)
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={player.gold < auc.buyoutPriceGold}
+                                      onClick={() => onBuyoutAuction?.(auc)}
+                                      className="px-2.5 py-1.5 rounded bg-amber-500 hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 font-extrabold text-[11px] cursor-pointer font-mono-num"
+                                    >
+                                      ⚡ 即決購入 ({auc.buyoutPriceGold.toLocaleString()}G)
+                                    </button>
+                                  </div>
+                                )}
+
+                                {!isEnded && isMine && (
+                                  <div className="flex items-center justify-between w-full text-[11px]">
+                                    <span className="text-slate-400">
+                                      {auc.bidCount === 0
+                                        ? '入札前なら出品を取り消せます'
+                                        : '入札が入っているため終了まで取り消せません'}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      disabled={auc.bidCount > 0}
+                                      onClick={() => onCancelAuction?.(auc)}
+                                      className="px-2.5 py-1 rounded bg-rose-600/80 hover:bg-rose-500 disabled:bg-slate-800 disabled:text-slate-500 text-white font-bold text-[10px] cursor-pointer"
+                                    >
+                                      ↩️ 出品取消
+                                    </button>
+                                  </div>
+                                )}
+
+                                {(canSettleWinner || canSettleSeller) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onSettleAuction?.(auc)}
+                                    className="w-full py-1.5 px-3 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs cursor-pointer"
+                                  >
+                                    {canSettleWinner
+                                      ? '🏆 落札アイテムを受け取る'
+                                      : auc.bidCount > 0
+                                      ? `💰 落札売上を受け取る (+${Math.floor(auc.currentBidGold * 0.95).toLocaleString()} G)`
+                                      : '📦 未落札アイテムを回収する'}
+                                  </button>
+                                )}
+                              </div>
                             </div>
                           );
                         })}
                       </div>
                     )}
+
+                    {/* Create New Auction Listing Panel */}
+                    <div className="bg-slate-900/95 border border-amber-500/35 p-3 rounded-xl space-y-2.5">
+                      <div className="flex flex-wrap justify-between items-center gap-2">
+                        <span className="text-xs font-extrabold text-amber-300">
+                          📦 新規オークション出品（装備 または 希少素材・遺品）
+                        </span>
+                        <div className="flex gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setAuctionCreateMode('equipment')}
+                            className={`px-2 py-1 rounded text-[10px] font-bold cursor-pointer ${
+                              auctionCreateMode === 'equipment'
+                                ? 'bg-amber-500 text-slate-950'
+                                : 'bg-slate-800 text-slate-300'
+                            }`}
+                          >
+                            ⚔️ バッグ装備 ({bagItems.length})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setAuctionCreateMode('material')}
+                            className={`px-2 py-1 rounded text-[10px] font-bold cursor-pointer ${
+                              auctionCreateMode === 'material'
+                                ? 'bg-emerald-500 text-slate-950'
+                                : 'bg-slate-800 text-slate-300'
+                            }`}
+                          >
+                            🧰 クラフト素材・遺品 ({ownedMaterialEntries.length})
+                          </button>
+                        </div>
+                      </div>
+
+                      {auctionCreateMode === 'equipment' ? (
+                        bagItems.length === 0 ? (
+                          <div className="text-[11px] text-slate-400">
+                            出品可能なバッグ装備がありません。
+                          </div>
+                        ) : (
+                          <div className="space-y-2">
+                            <select
+                              value={selectedEquipForAuction?.id || ''}
+                              onChange={(e) => setAuctionSelectedItemId(e.target.value)}
+                              className="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1.5 text-xs text-white"
+                            >
+                              {bagItems.map((it) => (
+                                <option key={it.id} value={it.id}>
+                                  [{it.rarity}] {it.baseName} (ATK+{it.atkBonus} / HP+{it.maxHpBonus})
+                                </option>
+                              ))}
+                            </select>
+                            <div className="grid grid-cols-3 gap-2">
+                              <label className="text-[10px] text-slate-300">
+                                開始価格 (G)
+                                <input
+                                  type="number"
+                                  min={100}
+                                  value={auctionStartPrice}
+                                  onChange={(e) => setAuctionStartPrice(e.target.value)}
+                                  className="mt-0.5 w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs font-mono-num text-white"
+                                />
+                              </label>
+                              <label className="text-[10px] text-slate-300">
+                                即決価格 (G)
+                                <input
+                                  type="number"
+                                  min={200}
+                                  value={auctionBuyoutPrice}
+                                  onChange={(e) => setAuctionBuyoutPrice(e.target.value)}
+                                  className="mt-0.5 w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs font-mono-num text-white"
+                                />
+                              </label>
+                              <label className="text-[10px] text-slate-300">
+                                出品期間
+                                <select
+                                  value={auctionDurationMin}
+                                  onChange={(e) => setAuctionDurationMin(Number(e.target.value))}
+                                  className="mt-0.5 w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs text-white"
+                                >
+                                  {AUCTION_DURATION_OPTIONS_MIN.map((m) => (
+                                    <option key={m} value={m}>
+                                      {m >= 60 ? `${m / 60}時間` : `${m}分`}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={!selectedEquipForAuction}
+                              onClick={() => {
+                                if (!selectedEquipForAuction) return;
+                                onCreateEquipmentAuction?.(
+                                  selectedEquipForAuction,
+                                  Number(auctionStartPrice) || 1000,
+                                  Number(auctionBuyoutPrice) || 2500,
+                                  auctionDurationMin
+                                );
+                              }}
+                              className="w-full py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs cursor-pointer"
+                            >
+                              🔨 選択装備をオークションへ出品する
+                            </button>
+                          </div>
+                        )
+                      ) : ownedMaterialEntries.length === 0 ? (
+                        <div className="text-[11px] text-slate-400">
+                          出品可能な素材・遺品を所持していません。
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          <div className="grid grid-cols-3 gap-2">
+                            <select
+                              value={selectedMatNameForAuction}
+                              onChange={(e) => {
+                                setAuctionSelectedMat(e.target.value);
+                                setAuctionMatQty(1);
+                              }}
+                              className="col-span-2 bg-slate-950 border border-slate-700 rounded px-2 py-1.5 text-xs text-white"
+                            >
+                              {ownedMaterialEntries.map(([name, cnt]) => (
+                                <option key={name} value={name}>
+                                  {name} (所持 {cnt}個)
+                                </option>
+                              ))}
+                            </select>
+                            <input
+                              type="number"
+                              min={1}
+                              max={Math.max(1, selectedMatOwnedCount)}
+                              value={auctionMatQty}
+                              onChange={(e) =>
+                                setAuctionMatQty(
+                                  Math.max(1, Math.min(selectedMatOwnedCount, Number(e.target.value) || 1))
+                                )
+                              }
+                              className="bg-slate-950 border border-slate-700 rounded px-2 py-1.5 text-xs font-mono-num text-white"
+                              aria-label="出品数量"
+                            />
+                          </div>
+                          <div className="grid grid-cols-3 gap-2">
+                            <label className="text-[10px] text-slate-300">
+                              開始価格 (G)
+                              <input
+                                type="number"
+                                min={100}
+                                value={auctionStartPrice}
+                                onChange={(e) => setAuctionStartPrice(e.target.value)}
+                                className="mt-0.5 w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs font-mono-num text-white"
+                              />
+                            </label>
+                            <label className="text-[10px] text-slate-300">
+                              即決価格 (G)
+                              <input
+                                type="number"
+                                min={200}
+                                value={auctionBuyoutPrice}
+                                onChange={(e) => setAuctionBuyoutPrice(e.target.value)}
+                                className="mt-0.5 w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs font-mono-num text-white"
+                              />
+                            </label>
+                            <label className="text-[10px] text-slate-300">
+                              出品期間
+                              <select
+                                value={auctionDurationMin}
+                                onChange={(e) => setAuctionDurationMin(Number(e.target.value))}
+                                className="mt-0.5 w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 text-xs text-white"
+                              >
+                                {AUCTION_DURATION_OPTIONS_MIN.map((m) => (
+                                  <option key={m} value={m}>
+                                    {m >= 60 ? `${m / 60}時間` : `${m}分`}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={!selectedMatNameForAuction || selectedMatOwnedCount < auctionMatQty}
+                            onClick={() => {
+                              if (!selectedMatNameForAuction) return;
+                              onCreateMaterialAuction?.(
+                                selectedMatNameForAuction,
+                                auctionMatQty,
+                                Number(auctionStartPrice) || 800,
+                                Number(auctionBuyoutPrice) || 1800,
+                                auctionDurationMin
+                              );
+                            }}
+                            className="w-full py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs cursor-pointer"
+                          >
+                            🔨 {selectedMatNameForAuction} ×{auctionMatQty} をオークション出品
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   </div>
-                </div>
-              )}
+                );
+              })()}
+
+              {/* Sub-Tab 3: Improved Player-to-Player (P2P) Equipment Trade Exchange */}
+              {marketTab === 'trade' && (() => {
+                const tq = tradeSearch.trim().toLowerCase();
+                const filteredTrades = p2pTrades
+                  .filter((o) => {
+                    if (tradeSlotFilter !== 'all' && o.item.slot !== tradeSlotFilter) return false;
+                    if (tq) {
+                      const hay = `${o.item.baseName} ${o.item.rarity} ${o.sellerName} ${o.desc}`.toLowerCase();
+                      if (!hay.includes(tq)) return false;
+                    }
+                    return true;
+                  })
+                  .sort((a, b) => {
+                    if (tradeSort === 'price_asc') return a.priceGold - b.priceGold;
+                    if (tradeSort === 'price_desc') return b.priceGold - a.priceGold;
+                    return 0;
+                  });
+
+                return (
+                  <div className="space-y-3">
+                    <div className="bg-slate-900 border border-cyan-500/40 p-3 rounded-xl space-y-2">
+                      <div className="flex flex-wrap justify-between items-center gap-2">
+                        <span className="text-xs font-bold text-cyan-300">
+                          🤝 プレイヤー間トレード取引所（自由価格出品・出品取消・ライブ同期対応）
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11px] text-emerald-300 font-mono-num">
+                            累計成立: {player.tradeCompletedCount || 0}回
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => onRefreshExchange?.()}
+                            disabled={exchangeSyncing}
+                            className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] font-bold text-sky-300 cursor-pointer"
+                          >
+                            🔄 更新
+                          </button>
+                        </div>
+                      </div>
+                      <p className="text-[11px] text-slate-300">
+                        希望の金額・装備結晶を設定して直接トレードへ出品できます。未成立の自分の出品はいつでも「出品取消」でバッグに戻せます。
+                      </p>
+
+                      {/* Search / Slot / Sort controls */}
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                        <input
+                          type="text"
+                          value={tradeSearch}
+                          onChange={(e) => setTradeSearch(e.target.value)}
+                          placeholder="装備名・出品者で検索..."
+                          className="flex-1 min-w-[120px] bg-slate-950 border border-slate-700 rounded px-2 py-1 text-[11px] text-white"
+                        />
+                        <select
+                          value={tradeSlotFilter}
+                          onChange={(e) => setTradeSlotFilter(e.target.value as 'all' | EquipmentSlot)}
+                          className="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-[11px] text-slate-200"
+                        >
+                          <option value="all">全部位</option>
+                          {ALL_EQUIPMENT_SLOTS.map((s) => (
+                            <option key={s} value={s}>
+                              {getEquipmentSlotIcon(s)} {getEquipmentSlotLabel(s)}
+                            </option>
+                          ))}
+                        </select>
+                        <select
+                          value={tradeSort}
+                          onChange={(e) => setTradeSort(e.target.value as 'default' | 'price_asc' | 'price_desc')}
+                          className="bg-slate-950 border border-slate-700 rounded px-2 py-1 text-[11px] text-slate-200"
+                        >
+                          <option value="default">新着順</option>
+                          <option value="price_asc">価格が安い順</option>
+                          <option value="price_desc">価格が高い順</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      {filteredTrades.length === 0 ? (
+                        <div className="text-center py-5 bg-slate-900/70 border border-slate-800 rounded-xl text-xs text-slate-400">
+                          該当するトレード出品がありません。
+                        </div>
+                      ) : (
+                        filteredTrades.map((offer) => {
+                          const rInfo = getEquipmentRarityInfo(offer.item.rarity);
+                          const canAfford =
+                            !offer.isOwnListing &&
+                            player.gold >= offer.priceGold &&
+                            (player.equipShards || 0) >= offer.priceShards;
+                          return (
+                            <div
+                              key={offer.id}
+                              className={`bg-slate-900 border p-3 rounded-xl flex flex-wrap sm:flex-nowrap justify-between items-center gap-2 ${
+                                offer.isOwnListing ? 'border-amber-500/50' : 'border-slate-800'
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded border text-[10px] font-extrabold ${rInfo.badgeClass}`}
+                                  >
+                                    {rInfo.label}
+                                  </span>
+                                  <span className="text-xs font-bold text-white">
+                                    {getEquipmentSlotIcon(offer.item.slot)} {offer.item.baseName}
+                                  </span>
+                                  <span className="text-[10px] text-amber-300">
+                                    出品: {offer.sellerName}
+                                  </span>
+                                </div>
+                                <div className="text-[10px] text-sky-300 font-mono-num mt-0.5">
+                                  ATK+{offer.item.atkBonus} · 会心+{offer.item.critBonus}% · HP+{offer.item.maxHpBonus} · MP+{offer.item.maxMpBonus}
+                                </div>
+                                {(offer.item.enchants || []).length > 0 && (
+                                  <div className="flex flex-wrap gap-1 mt-1">
+                                    {(offer.item.enchants || []).map((enc, idx) => (
+                                      <span
+                                        key={idx}
+                                        className="text-[9px] px-1.5 py-0.5 rounded bg-purple-950 border border-purple-500/40 text-purple-200"
+                                      >
+                                        ✦ {enc.name}
+                                      </span>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                              {offer.isOwnListing ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onCancelPlayerTrade?.(offer)}
+                                  className="px-3 py-2 rounded-lg bg-rose-600/85 hover:bg-rose-500 text-white font-bold text-xs cursor-pointer shrink-0 font-mono-num"
+                                >
+                                  ↩️ 出品取消
+                                  <div className="text-[10px] font-normal">
+                                    {offer.priceGold.toLocaleString()}G + 結晶{offer.priceShards}
+                                  </div>
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={!canAfford}
+                                  onClick={() => onExecutePlayerTrade(offer)}
+                                  className="px-3 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 font-extrabold text-xs cursor-pointer shrink-0 font-mono-num"
+                                >
+                                  🤝 トレード成立
+                                  <div className="text-[10px] font-bold">
+                                    {offer.priceGold.toLocaleString()}G + 結晶{offer.priceShards}
+                                  </div>
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+
+                    {/* List own bag equipment for P2P trade with custom price & shards */}
+                    <div className="bg-slate-900/90 border border-slate-800 p-3 rounded-xl">
+                      <div className="text-xs font-bold text-amber-300 mb-1.5">
+                        自分のバッグ装備を希望価格でトレードへ出品（生活充実度 +12pt）
+                      </div>
+                      {bagItems.length === 0 ? (
+                        <div className="text-xs text-slate-400 py-2">
+                          出品可能なバッグ内予備装備がありません（鍛冶炉の本格クラフトや討伐で入手できます）。
+                        </div>
+                      ) : (
+                        <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                          {bagItems.map((item) => {
+                            const rInfo = getEquipmentRarityInfo(item.rarity);
+                            const defaultGold = Math.max(500, Math.round(item.sellValue * 1.45));
+                            const defaultShards = Math.max(1, rInfo.rankIndex + 1);
+                            const customGoldVal = Number(tradeCustomGold[item.id] ?? defaultGold) || defaultGold;
+                            const customShardsVal =
+                              tradeCustomShards[item.id] !== undefined
+                                ? Math.max(0, Number(tradeCustomShards[item.id]) || 0)
+                                : defaultShards;
+                            return (
+                              <div
+                                key={item.id}
+                                className="flex flex-wrap sm:flex-nowrap justify-between items-center gap-2 bg-slate-950 px-2.5 py-2 rounded border border-slate-800 text-xs"
+                              >
+                                <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded border text-[9px] font-extrabold shrink-0 ${rInfo.badgeClass}`}
+                                  >
+                                    {rInfo.label}
+                                  </span>
+                                  <span className="text-white font-semibold truncate">
+                                    {item.baseName}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <input
+                                    type="number"
+                                    min={100}
+                                    value={tradeCustomGold[item.id] ?? String(defaultGold)}
+                                    onChange={(e) =>
+                                      setTradeCustomGold((prev) => ({ ...prev, [item.id]: e.target.value }))
+                                    }
+                                    className="w-20 bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-[10px] font-mono-num text-amber-300"
+                                    title="希望ゴールド"
+                                  />
+                                  <span className="text-[10px] text-slate-400">G</span>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    value={tradeCustomShards[item.id] ?? String(defaultShards)}
+                                    onChange={(e) =>
+                                      setTradeCustomShards((prev) => ({ ...prev, [item.id]: e.target.value }))
+                                    }
+                                    className="w-12 bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-[10px] font-mono-num text-cyan-300"
+                                    title="希望装備結晶"
+                                  />
+                                  <span className="text-[10px] text-slate-400">結晶</span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onListBagItemForTrade(item, customGoldVal, customShardsVal)
+                                    }
+                                    className="px-2.5 py-1 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[10px] cursor-pointer shrink-0"
+                                  >
+                                    出品する
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Sub-Tab 3: Buy Land & Open My Shop */}
               {marketTab === 'landshop' && (
@@ -5077,6 +5781,9 @@ const GameModalsInner: React.FC<GameModalsProps> = ({
           onDeductCoinsForKaroPay={onDeductCoinsForKaroPay}
           onClaimCashoutRefund={onClaimCashoutRefund}
           cashoutEnabled={cashoutEnabled}
+          isLoggedIn={Boolean(googleUser)}
+          loggedInEmail={googleUser?.email ?? null}
+          onRequestGoogleLogin={onGoogleLogin}
           onPlaySlot={onPlayCasinoSlot}
           onPlayHighLow={onPlayCasinoHighLow}
           onPlayRoulette={onPlayCasinoRoulette}
@@ -6329,7 +7036,7 @@ const GameModalsInner: React.FC<GameModalsProps> = ({
                   🗺️ ワールド探索マップ &amp; ランドマーク図鑑 [M]
                 </h3>
                 <p className="text-[11px] text-slate-400 mt-0.5 tabular-nums">
-                  各地へ直接訪れると初回発見ボーナス（EXP・Gold）獲得！現在地: X:{Math.round(playerPos.x)} / Z:{Math.round(playerPos.z)}
+                  実際にそのエリアへ足を運んで発見すると、ワープとピン設定が解放されます！ 現在地: X:{Math.round(playerPos.x)} / Z:{Math.round(playerPos.z)}
                 </p>
               </div>
               <button
@@ -6389,6 +7096,7 @@ const GameModalsInner: React.FC<GameModalsProps> = ({
                 return (
                   <div
                     key={lm.id}
+                    data-testid={`worldmap-landmark-${lm.id}`}
                     className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2.5 transition ${
                       isDiscovered
                         ? 'bg-slate-900 border-cyan-500/45'
@@ -6406,7 +7114,7 @@ const GameModalsInner: React.FC<GameModalsProps> = ({
                               : 'bg-slate-900 border border-slate-700 text-slate-400'
                           }`}
                         >
-                          {isDiscovered ? '✓ 発見済' : '未発見'}
+                          {isDiscovered ? '✓ 発見済（解放）' : '🔒 未到達'}
                         </span>
                         <span className="text-[10px] text-slate-400 font-mono-num">
                           距離 {dist}m (X:{lm.x}, Z:{lm.z})
@@ -6415,24 +7123,46 @@ const GameModalsInner: React.FC<GameModalsProps> = ({
                       <p className="text-[11px] text-slate-400 mt-1">{lm.desc}</p>
                       {!isDiscovered && (
                         <div className="text-[10px] text-amber-300 mt-0.5 tabular-nums">
-                          初回発見ボーナス: +{lm.expReward} EXP / +{lm.goldReward} G
+                          現地へ到達でワープ＆ピン設定解放 ・ 初回ボーナス: +{lm.expReward} EXP / +{lm.goldReward} G
                         </div>
                       )}
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
-                        onClick={() => onSetRadarPinPos(lm.x, lm.z, lm.name)}
-                        className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-200 text-[11px] font-bold cursor-pointer"
+                        data-testid={`worldmap-pin-${lm.id}`}
+                        disabled={!isDiscovered}
+                        title={
+                          isDiscovered
+                            ? `${lm.name}へレーダーピンを設定`
+                            : '未到達のエリアです。現地へ足を運ぶとピン設定が解放されます。'
+                        }
+                        onClick={() => onPinLandmark(lm)}
+                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition ${
+                          isDiscovered
+                            ? 'bg-slate-800 hover:bg-slate-700 text-sky-200 cursor-pointer'
+                            : 'bg-slate-900 border border-slate-800 text-slate-500 cursor-not-allowed'
+                        }`}
                       >
-                        📌 ピン設定
+                        {isDiscovered ? '📌 ピン設定' : '🔒 ピン未解放'}
                       </button>
                       <button
                         type="button"
+                        data-testid={`worldmap-warp-${lm.id}`}
+                        disabled={!isDiscovered}
+                        title={
+                          isDiscovered
+                            ? `${lm.name}へワープ`
+                            : '未到達のエリアです。現地へ足を運ぶとワープが解放されます。'
+                        }
                         onClick={() => onWarpToLandmark(lm)}
-                        className="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-[11px] font-extrabold cursor-pointer"
+                        className={`px-3 py-1.5 rounded-lg text-[11px] font-extrabold transition ${
+                          isDiscovered
+                            ? 'bg-cyan-600 hover:bg-cyan-500 text-white cursor-pointer'
+                            : 'bg-slate-900 border border-slate-800 text-slate-500 cursor-not-allowed'
+                        }`}
                       >
-                        🚀 ワープ
+                        {isDiscovered ? '🚀 ワープ' : '🔒 ワープ未解放'}
                       </button>
                     </div>
                   </div>

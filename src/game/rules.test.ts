@@ -608,19 +608,24 @@ test('world weather system configures 4 weather states, modifies skill effects, 
 });
 
 test('monster drops resolve per archetype and summarizeOwnedEquipment groups identical gear with counts', () => {
-  assert.equal(MONSTER_DROP_ITEMS.length, 15);
+  assert.equal(MONSTER_DROP_ITEMS.length, 40);
 
-  const goblinDrop = getMonsterDropForKill('goblin', false, false, false);
+  const goblinDrop = getMonsterDropForKill('goblin', false, false, false, 0.9);
   assert.equal(goblinDrop.item.name, '闇ゴブリンの魔角');
   assert.equal(goblinDrop.quantity, 1);
 
-  const raidDrop = getMonsterDropForKill('raid_boss', false, false, true);
-  assert.equal(raidDrop.item.name, '星蝕竜の冥星核');
-  assert.equal(raidDrop.quantity, 3);
+  const goblinBonusDrop = getMonsterDropForKill('goblin', false, false, false, 0.1);
+  assert.equal(goblinBonusDrop.quantity, 2);
 
-  const infDrop = getMonsterDropForKill('boss', true, false, true);
+  const raidDrop = getMonsterDropForKill('raid_boss', false, false, true, 0.9);
+  assert.equal(raidDrop.item.name, '星蝕竜の冥星核');
+  assert.equal(raidDrop.quantity, 4);
+  assert.equal(raidDrop.bonusMaterial?.name, '古龍の紅蓮聖核');
+
+  const infDrop = getMonsterDropForKill('boss', true, false, true, 0.9);
   assert.equal(infDrop.item.name, '境界覇者の虚空印章');
-  assert.equal(infDrop.quantity, 2);
+  assert.equal(infDrop.quantity, 3);
+  assert.equal(infDrop.bonusMaterial?.name, '古龍の紅蓮聖核');
 
   const dupArmor = createEquipmentItem('chest', 'E', INITIAL_ARMOR_ITEM.baseName, 'ドロップ');
   const rareSword = createEquipmentItem('weapon', 'S', '星天の神剣', 'ボス討伐');
@@ -1142,13 +1147,14 @@ test('royal casino exchanges coins, resolves slots/high-low/roulette payouts, an
     redeemCasinoPrize,
   } = await import('./rules');
 
-  // Coin exchange
-  const poor = buyCasinoCoins({ ...INITIAL_PLAYER_STATE, gold: 100 }, 10);
+  // Coin exchange (1,000 G -> 1 Casino Coin, sell 800 G/coin)
+  assert.equal(CASINO_COIN_BUY_RATE, 1000);
+  const poor = buyCasinoCoins({ ...INITIAL_PLAYER_STATE, gold: 5000 }, 10);
   assert.equal(poor.success, false);
 
-  const rich = buyCasinoCoins({ ...INITIAL_PLAYER_STATE, gold: 5000, casinoCoins: 100 }, 100);
+  const rich = buyCasinoCoins({ ...INITIAL_PLAYER_STATE, gold: 150000, casinoCoins: 100 }, 100);
   assert.equal(rich.success, true);
-  assert.equal(rich.updatedPlayer.gold, 5000 - 100 * CASINO_COIN_BUY_RATE);
+  assert.equal(rich.updatedPlayer.gold, 150000 - 100 * CASINO_COIN_BUY_RATE);
   assert.equal(rich.updatedPlayer.casinoCoins, 200);
 
   const cashed = sellCasinoCoins(rich.updatedPlayer, 50);
@@ -1156,7 +1162,7 @@ test('royal casino exchanges coins, resolves slots/high-low/roulette payouts, an
   assert.equal(cashed.goldGained, 50 * CASINO_COIN_SELL_RATE);
   assert.equal(cashed.updatedPlayer.casinoCoins, 150);
 
-  const buy1000 = buyCasinoCoins({ ...INITIAL_PLAYER_STATE, gold: 30000, casinoCoins: 50 }, 1000);
+  const buy1000 = buyCasinoCoins({ ...INITIAL_PLAYER_STATE, gold: 1_100_000, casinoCoins: 50 }, 1000);
   assert.equal(buy1000.success, true);
   assert.equal(buy1000.updatedPlayer.casinoCoins, 1050);
 
@@ -1169,8 +1175,8 @@ test('royal casino exchanges coins, resolves slots/high-low/roulette payouts, an
   const slotFail = playCasinoSlot({ ...INITIAL_PLAYER_STATE, casinoCoins: 5 }, 50, [0, 0, 0]);
   assert.equal(slotFail.success, false);
 
-  // Slot: 777 jackpot (modern 3-of-a-kind only, tripleMult = 300, boosted sell rate = 22)
-  assert.equal(CASINO_COIN_SELL_RATE, 22);
+  // Slot: 777 jackpot (modern 3-of-a-kind only, tripleMult = 300, sell rate = 800 G/coin)
+  assert.equal(CASINO_COIN_SELL_RATE, 800);
   const jackpot = playCasinoSlot({ ...INITIAL_PLAYER_STATE, casinoCoins: 100 }, 20, [0.001, 0.001, 0.001]);
   assert.equal(jackpot.success, true);
   assert.equal(jackpot.reels[0].id, '7');
@@ -1348,28 +1354,45 @@ test('infinite boss rush gimmicks: evasion starts at 10F+ and minion summon star
   );
 });
 
-test('direct tier equipment crafting works without minigame and validates resources', () => {
-  assert.equal(FORGE_CRAFT_TIERS.length, 3);
-  const richPlayer = { ...INITIAL_PLAYER_STATE, gold: 10000 };
-  const mats = { '青銅の鉱脈': 5, '星辰の魔晶石': 3 };
+test('direct tier equipment crafting works without minigame and validates authentic multi-material resources', () => {
+  assert.equal(FORGE_CRAFT_TIERS.length, 4);
+  const richPlayer = { ...INITIAL_PLAYER_STATE, gold: 40000 };
+  const mats = {
+    '青銅の鉱脈': 20,
+    '星辰の魔晶石': 15,
+    '蜂王の硬質毒針': 10,
+    '野獣の極上剛革': 10,
+    '黄金ローヤルゼリー': 10,
+    '霊獣の魔導牙': 10,
+    '深淵の錬成核': 10,
+    '古龍の紅蓮聖核': 5,
+  };
 
   const stdRes = craftEquipmentByTier(richPlayer, mats, 'weapon', 'standard', 0.9);
   assert.equal(stdRes.success, true);
   assert.ok(stdRes.craftedItem);
   assert.equal(stdRes.craftedItem!.slot, 'weapon');
-  assert.equal(stdRes.craftedItem!.rarity, 'B');
-  assert.equal(stdRes.updatedPlayer.gold, 9200);
-  assert.equal(stdRes.updatedMaterials['青銅の鉱脈'], 4);
-  assert.equal(stdRes.updatedMaterials['星辰の魔晶石'], 3);
+  assert.equal(stdRes.craftedItem!.rarity, 'A');
+  assert.equal(stdRes.updatedPlayer.gold, 38800);
+  assert.equal(stdRes.updatedMaterials['青銅の鉱脈'], 17);
+  assert.equal(stdRes.updatedMaterials['蜂王の硬質毒針'], 8);
+  assert.equal(stdRes.updatedMaterials['野獣の極上剛革'], 8);
 
   const mythicRes = craftEquipmentByTier(richPlayer, mats, 'accessory', 'mythic', 0.99);
   assert.equal(mythicRes.success, true);
   assert.equal(mythicRes.craftedItem!.slot, 'accessory');
   assert.equal(mythicRes.craftedItem!.rarity, 'SSS');
-  assert.equal(mythicRes.updatedMaterials['青銅の鉱脈'], 2);
-  assert.equal(mythicRes.updatedMaterials['星辰の魔晶石'], 1);
+  assert.equal(mythicRes.updatedMaterials['青銅の鉱脈'], 12);
+  assert.equal(mythicRes.updatedMaterials['星辰の魔晶石'], 11);
+  assert.equal(mythicRes.updatedMaterials['黄金ローヤルゼリー'], 7);
+  assert.equal(mythicRes.updatedMaterials['深淵の錬成核'], 8);
 
-  const poorRes = craftEquipmentByTier(INITIAL_PLAYER_STATE, { '青銅の鉱脈': 0 }, 'chest', 'mythic', 0.5);
+  const legendRes = craftEquipmentByTier(richPlayer, mats, 'weapon', 'legendary', 0.99);
+  assert.equal(legendRes.success, true);
+  assert.equal(legendRes.craftedItem!.rarity, 'レジェンド');
+  assert.equal(legendRes.updatedMaterials['古龍の紅蓮聖核'], 3);
+
+  const poorRes = craftEquipmentByTier(INITIAL_PLAYER_STATE, { '青銅の鉱脈': 5 }, 'chest', 'standard', 0.5);
   assert.equal(poorRes.success, false);
   assert.equal(poorRes.craftedItem, undefined);
 });
@@ -1908,9 +1931,10 @@ test('January limited event (1 month only: Jan 1 - Jan 31) and Namahage boss res
   assert.equal(behavior.policy, 'world_boss');
   assert.ok(behavior.partBreak?.hornBreakLabel.includes('鬼面'));
 
-  const drop = getMonsterDropForKill('namahage_boss', false, false, true);
+  const drop = getMonsterDropForKill('namahage_boss', false, false, true, 0.9);
   assert.equal(drop.item.name, 'なまはげの鬼面');
-  assert.equal(drop.quantity, 2);
+  assert.equal(drop.quantity, 3);
+  assert.equal(drop.bonusMaterial?.name, '古龍の紅蓮聖核');
 
   // Strictly playable ONLY during January (Jan 1 00:00:00 - Jan 31 23:59:59)
   const dec31Late = new Date(2026, 11, 31, 23, 59, 59);

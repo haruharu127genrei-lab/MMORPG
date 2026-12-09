@@ -42,11 +42,13 @@ import {
   CASINO_KAROPAY_MIN_COINS,
   CasinoCashoutRequest,
   KaroPayCheckoutSessionPayload,
+  OperatorNotice,
   computeBreakEvenCashoutQuote,
   getBillingProductById,
   isSafeKaroPayCheckoutUrl,
   resolveSafeKaroPayBaseUrl,
   validateCasinoCashoutInput,
+  validateOperatorNoticeInput,
   verifyKaroPaySessionAgainstOrder,
 } from './src/game/billing.ts';
 import {
@@ -181,6 +183,8 @@ async function startServer() {
   const presentsFetchLimiter = createRateLimiter('presents_fetch', 60, 5 * 60 * 1000);
   const profileSyncLimiter = createRateLimiter('profile_sync', 45, 10 * 60 * 1000);
   const telemetryReportLimiter = createRateLimiter('telemetry_input', 30, 10 * 60 * 1000);
+  const exchangeReadLimiter = createRateLimiter('exchange_read', 90, 5 * 60 * 1000);
+  const exchangeWriteLimiter = createRateLimiter('exchange_write', 40, 5 * 60 * 1000);
 
   const server = http.createServer(app);
   const wss = new WebSocketServer({
@@ -1118,6 +1122,24 @@ async function startServer() {
         });
       }
 
+      let verifiedOwnerUid: string | null = null;
+      let verifiedOwnerEmail: string | null = null;
+      const authHeader = String(req.headers.authorization || '');
+      if (authHeader.startsWith('Bearer ')) {
+        const token = authHeader.slice('Bearer '.length).trim();
+        if (token && !token.startsWith('adm1.')) {
+          try {
+            const decoded = await adminAuth.verifyIdToken(token);
+            if (decoded?.uid) {
+              verifiedOwnerUid = String(decoded.uid);
+              verifiedOwnerEmail = decoded.email ? String(decoded.email).slice(0, 96) : null;
+            }
+          } catch {
+            // Optional auth on checkout creation; guest checkout still allowed and logged
+          }
+        }
+      }
+
       const order: BillingOrderRecord = {
         orderId,
         productId: product.id,
@@ -1132,7 +1154,9 @@ async function startServer() {
         subscriptionId: session.subscription?.id ? String(session.subscription.id) : null,
         transferId: null,
         playerName,
-        ownerUid: null,
+        ownerUid: verifiedOwnerUid,
+        ownerEmail: verifiedOwnerEmail,
+        adminNote: null,
         createdAt: new Date().toISOString(),
         expiresAt: session.expiresAt ? String(session.expiresAt) : null,
         paidAt: null,
@@ -1142,6 +1166,11 @@ async function startServer() {
 
       billingOrders.set(orderId, order);
       persistBillingOrders();
+      appendAdminAudit(
+        verifiedOwnerEmail || verifiedOwnerUid || playerName,
+        'BILLING_ORDER_CREATED',
+        `${orderId} | ${playerName} | ${product.name} ($${product.amount})`
+      );
       return res.status(201).json({ ok: true, order });
     } catch (error: any) {
       console.error('[KaroPay] Create order error:', error?.message || error);
@@ -1219,6 +1248,11 @@ async function startServer() {
         order.fulfilledAt = new Date().toISOString();
         billingOrders.set(order.orderId, order);
         persistBillingOrders();
+        appendAdminAudit(
+          order.ownerEmail || order.ownerUid || order.playerName,
+          'BILLING_ORDER_PAID',
+          `${order.orderId} | ${order.playerName} | ${order.productName} ($${order.amount}) 決済確定・付与完了${order.transferId ? ` [TX:${order.transferId}]` : ''}`
+        );
         return res.json({
           ok: true,
           order,
@@ -1280,6 +1314,11 @@ async function startServer() {
       order.status = 'canceled';
       billingOrders.set(order.orderId, order);
       persistBillingOrders();
+      appendAdminAudit(
+        order.ownerEmail || order.ownerUid || order.playerName,
+        'BILLING_ORDER_CANCELED',
+        `${order.orderId} | ${order.playerName} | ${order.productName} ($${order.amount}) キャンセル`
+      );
       return res.json({ ok: true, order });
     } catch (error: any) {
       console.error('[KaroPay] Cancel order error:', error?.message || error);
@@ -1492,6 +1531,59 @@ async function startServer() {
     }
   };
 
+  const NOTICE_ID_PATTERN = /^ntc_[a-zA-Z0-9_-]{6,32}$/;
+  const opsNoticesFilePath = path.join(__dirname, 'data', 'ops-notices.json');
+  const DEFAULT_OPERATOR_NOTICES: OperatorNotice[] = [
+    {
+      id: 'ntc_welcome_launch',
+      category: 'update',
+      title: '大型アップデート：新モンスター25種・本格クラフト・オークション追加！',
+      body: '蜂系・動物系を含む25種類の通常モンスターを各地のバイオームおよび迷宮へ追加しました。\n装備ドロップの希少化に合わせて討伐遺品のドロップを強化し、本格クラフトとオークション機能を実装しています。ぜひ探索と取引をお楽しみください。',
+      pinned: true,
+      publishedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      author: 'エセリア運営事務局',
+    },
+    {
+      id: 'ntc_casino_karopay_policy',
+      category: 'important',
+      title: 'カジノレート改定・KaroPay換金申請ルールのお知らせ',
+      body: 'カジノコインの購入レートを「1,000 G → 1 コイン」、KaroPay換金レートを「1,000 コイン → $1 KaroPay」へ統一しました。\n不正防止のため、KaroPay換金申請はGoogleログイン済みアカウント限定・運営による手動審査および手動送金のみとなります。',
+      pinned: false,
+      publishedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      author: 'エセリア運営事務局',
+    },
+  ];
+  let opsNotices: OperatorNotice[] = [...DEFAULT_OPERATOR_NOTICES];
+  try {
+    if (fs.existsSync(opsNoticesFilePath)) {
+      const parsed = JSON.parse(fs.readFileSync(opsNoticesFilePath, 'utf-8'));
+      if (Array.isArray(parsed?.notices)) {
+        opsNotices = parsed.notices
+          .filter((n: any) => n && typeof n.id === 'string' && typeof n.title === 'string')
+          .slice(0, 100);
+      }
+    }
+  } catch (err) {
+    console.warn('[OpsNotices] Failed to load notices:', err);
+  }
+
+  const sortNotices = (list: OperatorNotice[]): OperatorNotice[] =>
+    [...list].sort((a, b) => {
+      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+      return b.publishedAt.localeCompare(a.publishedAt);
+    });
+
+  const persistOpsNotices = () => {
+    try {
+      opsNotices = sortNotices(opsNotices).slice(0, 100);
+      atomicWriteJson(opsNoticesFilePath, { notices: opsNotices });
+    } catch (err) {
+      console.error('[OpsNotices] Failed to persist notices:', err);
+    }
+  };
+
   interface AdminAuditEntry {
     id: string;
     timestamp: string;
@@ -1504,7 +1596,7 @@ async function startServer() {
     if (fs.existsSync(adminAuditFilePath)) {
       const parsed = JSON.parse(fs.readFileSync(adminAuditFilePath, 'utf-8'));
       if (Array.isArray(parsed?.entries)) {
-        adminAuditLog = parsed.entries.slice(0, 200);
+        adminAuditLog = parsed.entries.slice(0, 1000);
       }
     }
   } catch {}
@@ -1515,9 +1607,9 @@ async function startServer() {
       timestamp: new Date().toISOString(),
       actor: String(actor || 'admin').slice(0, 64),
       action: String(action || 'action').slice(0, 48),
-      detail: String(detail || '').replace(/[\r\n\t]/g, ' ').slice(0, 200),
+      detail: String(detail || '').replace(/[\r\n\t]/g, ' ').slice(0, 260),
     };
-    adminAuditLog = [entry, ...adminAuditLog].slice(0, 200);
+    adminAuditLog = [entry, ...adminAuditLog].slice(0, 1000);
     try {
       atomicWriteJson(adminAuditFilePath, { entries: adminAuditLog });
     } catch {}
@@ -1665,7 +1757,7 @@ async function startServer() {
     return { totalRevenueDollars, totalCashedOutDollars };
   };
 
-  // Public read-only live ops status (announcement banner & live break-even cashout rate; NEVER leaks revenue figures)
+  // Public read-only live ops status & operator notices (NEVER leaks revenue, orders, or private user data)
   app.get('/api/ops/status', (_req, res) => {
     res.setHeader('Cache-Control', 'no-cache');
     const totals = computeServerEconomyTotals();
@@ -1674,6 +1766,7 @@ async function startServer() {
       totalCashedOutDollars: totals.totalCashedOutDollars,
       playerSpentCoins: CASINO_KAROPAY_MIN_COINS,
     });
+    const sorted = sortNotices(opsNotices);
     res.json({
       announcement: opsConfig.announcement,
       cashoutEnabled: opsConfig.cashoutEnabled,
@@ -1683,8 +1776,14 @@ async function startServer() {
       cashoutStatusLabel: refQuote.statusLabel,
       minCoins: CASINO_KAROPAY_MIN_COINS,
       maxCoins: CASINO_KAROPAY_MAX_COINS,
+      notices: sorted.slice(0, 30),
       updatedAt: opsConfig.updatedAt,
     });
+  });
+
+  app.get('/api/ops/notices', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-cache');
+    res.json({ ok: true, notices: sortNotices(opsNotices).slice(0, 50) });
   });
 
   // Player-facing filtered compensation list (verifies Firebase token for UID matching if provided)
@@ -1728,28 +1827,73 @@ async function startServer() {
     return res.json({ ok: true, compensations: matched });
   });
 
-  // Player Casino -> KaroPay Cashout endpoints
-  app.get('/api/casino/cashout', (req, res) => {
-    const rawIds = String(req.query.cashoutIds || '').trim();
-    if (!rawIds) {
-      return res.json({ requests: [] });
+  // Player Casino -> KaroPay Cashout endpoints (STRICTLY login-required, manual operator review only — NO auto-payout)
+  const verifyPlayerBearerToken = async (
+    req: express.Request
+  ): Promise<{ uid: string; email: string | null } | null> => {
+    const authHeader = String(req.headers.authorization || '');
+    if (!authHeader.startsWith('Bearer ')) return null;
+    const token = authHeader.slice('Bearer '.length).trim();
+    if (!token || token.startsWith('adm1.')) return null;
+    try {
+      const decoded = await adminAuth.verifyIdToken(token);
+      if (!decoded?.uid) return null;
+      return {
+        uid: String(decoded.uid),
+        email: decoded.email ? String(decoded.email).slice(0, 96) : null,
+      };
+    } catch {
+      return null;
     }
-    const ids = rawIds
-      .split(',')
-      .map((s) => s.trim())
-      .filter((s) => CASHOUT_ID_PATTERN.test(s))
-      .slice(0, 25);
+  };
+
+  app.get('/api/casino/cashout', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const verifiedUser = await verifyPlayerBearerToken(req);
+    if (!verifiedUser) {
+      return res.status(401).json({
+        ok: false,
+        requiresLogin: true,
+        requests: [],
+        error: '換金履歴の確認・申請にはGoogleログインが必要です。',
+      });
+    }
+    const rawIds = String(req.query.cashoutIds || '').trim();
+    const requestedIds = new Set(
+      rawIds
+        ? rawIds
+            .split(',')
+            .map((s) => s.trim())
+            .filter((s) => CASHOUT_ID_PATTERN.test(s))
+            .slice(0, 25)
+        : []
+    );
     const matched: CasinoCashoutRequest[] = [];
-    for (const id of ids) {
-      const rec = casinoCashouts.get(id);
-      if (rec) matched.push(rec);
+    for (const rec of casinoCashouts.values()) {
+      if (rec.playerUid === verifiedUser.uid) {
+        matched.push(rec);
+      } else if (!rec.playerUid && requestedIds.has(rec.cashoutId)) {
+        matched.push(rec);
+      }
     }
     matched.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-    res.setHeader('Cache-Control', 'no-cache');
-    return res.json({ requests: matched });
+    return res.json({ ok: true, requests: matched.slice(0, 40) });
   });
 
-  app.post('/api/casino/cashout', casinoCashoutLimiter, (req, res) => {
+  app.post('/api/casino/cashout', casinoCashoutLimiter, async (req, res) => {
+    const verifiedUser = await verifyPlayerBearerToken(req);
+    if (!verifiedUser) {
+      appendAdminAudit(
+        getClientIp(req),
+        'CASHOUT_BLOCKED_UNAUTH',
+        '未ログイン状態でのKaroPay換金申請をサーバー側でブロックしました'
+      );
+      return res.status(401).json({
+        ok: false,
+        requiresLogin: true,
+        error: 'ログインしていないため、カジノコインからKaroPayへの換金申請はできません。Googleログイン後に再度お試しください。',
+      });
+    }
     if (!opsConfig.cashoutEnabled) {
       return res.status(503).json({
         ok: false,
@@ -1779,9 +1923,12 @@ async function startServer() {
         .slice(0, 24) || '冒険者';
 
     const cashoutId = `cso_${randomUUID().replace(/-/g, '').slice(0, 18)}`;
+    // Strictly pending manual operator review (NEVER auto-paid)
     const record: CasinoCashoutRequest = {
       cashoutId,
       playerName,
+      playerUid: verifiedUser.uid,
+      playerEmail: verifiedUser.email,
       karopayRecipient: validation.karopayRecipient,
       coinAmount: validation.coinAmount,
       karopayDollars: validation.karopayDollars,
@@ -1796,6 +1943,11 @@ async function startServer() {
 
     casinoCashouts.set(cashoutId, record);
     persistCasinoCashouts();
+    appendAdminAudit(
+      verifiedUser.email || verifiedUser.uid,
+      'CASHOUT_REQUESTED',
+      `${cashoutId} | ${playerName} (${verifiedUser.email || verifiedUser.uid}) | ${record.coinAmount.toLocaleString()}枚 -> $${record.karopayDollars} [受取:${record.karopayRecipient}] (手動審査待ち)`
+    );
     return res.status(201).json({ ok: true, request: record });
   });
 
@@ -1883,6 +2035,54 @@ async function startServer() {
       roomCounts[p.roomId] = (roomCounts[p.roomId] || 0) + 1;
     });
 
+    // Per-player billing aggregation so admin can monitor every player's spending
+    const playerBillingMap = new Map<
+      string,
+      {
+        playerKey: string;
+        playerName: string;
+        ownerUid: string | null;
+        ownerEmail: string | null;
+        totalPaidDollars: number;
+        paidCount: number;
+        openCount: number;
+        canceledCount: number;
+        lastOrderAt: string;
+      }
+    >();
+    for (const o of allOrders) {
+      const key = o.ownerUid || o.ownerEmail || `name:${(o.playerName || '冒険者').toLowerCase()}`;
+      const cur = playerBillingMap.get(key) || {
+        playerKey: key,
+        playerName: o.playerName || '冒険者',
+        ownerUid: o.ownerUid || null,
+        ownerEmail: o.ownerEmail || null,
+        totalPaidDollars: 0,
+        paidCount: 0,
+        openCount: 0,
+        canceledCount: 0,
+        lastOrderAt: o.createdAt,
+      };
+      if (o.status === 'paid' || o.fulfilled) {
+        cur.totalPaidDollars += Number(o.amount) || 0;
+        cur.paidCount += 1;
+      } else if (o.status === 'open' || o.status === 'paying') {
+        cur.openCount += 1;
+      } else {
+        cur.canceledCount += 1;
+      }
+      if (!cur.ownerEmail && o.ownerEmail) cur.ownerEmail = o.ownerEmail;
+      if (!cur.ownerUid && o.ownerUid) cur.ownerUid = o.ownerUid;
+      if (o.createdAt > cur.lastOrderAt) {
+        cur.lastOrderAt = o.createdAt;
+        cur.playerName = o.playerName || cur.playerName;
+      }
+      playerBillingMap.set(key, cur);
+    }
+    const playerBillingSummaries = Array.from(playerBillingMap.values()).sort(
+      (a, b) => b.totalPaidDollars - a.totalPaidDollars || b.lastOrderAt.localeCompare(a.lastOrderAt)
+    );
+
     const karopayCfg = getKaroPayServerConfig();
     return res.json({
       ok: true,
@@ -1899,7 +2099,9 @@ async function startServer() {
         paidOrdersCount: paidOrders.length,
         openOrdersCount: allOrders.filter((o) => o.status === 'open' || o.status === 'paying').length,
         totalRevenueDollars,
+        uniquePayingPlayers: playerBillingSummaries.filter((p) => p.paidCount > 0).length,
       },
+      playerBillingSummaries: playerBillingSummaries.slice(0, 120),
       cashoutSummary: {
         totalRequests: allCashouts.length,
         pendingCount: pendingCashouts.length,
@@ -1917,21 +2119,22 @@ async function startServer() {
       },
       securityMetrics,
       opsConfig,
-      recentOrders: allOrders.slice(0, 60),
-      cashouts: allCashouts.slice(0, 60),
+      notices: sortNotices(opsNotices).slice(0, 100),
+      recentOrders: allOrders.slice(0, 250),
+      cashouts: allCashouts.slice(0, 250),
       compensations: Array.from(compensationsMap.values())
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-        .slice(0, 60),
+        .slice(0, 80),
       onlinePlayerNames: Array.from(
         new Set(
           Array.from(peers.values())
             .map((p) => p.name)
             .filter((n) => Boolean(n && n.trim()))
         )
-      ).slice(0, 60),
+      ).slice(0, 80),
       antiCheatReports: Array.from(antiCheatReportsMap.values())
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-        .slice(0, 150),
+        .slice(0, 200),
       antiCheatSummary: (() => {
         const all = Array.from(antiCheatReportsMap.values());
         return {
@@ -1942,8 +2145,115 @@ async function startServer() {
         };
       })(),
       operatorInternalPolicy: OPERATOR_SHARED_ANTICHEAT_POLICY,
-      auditLog: adminAuditLog.slice(0, 40),
+      auditLog: adminAuditLog.slice(0, 400),
     });
+  });
+
+  // Admin-only Operator Notices CRUD
+  app.post('/api/admin/notices', requireAdminAuth, (req: AdminRequest, res) => {
+    const validation = validateOperatorNoticeInput(req.body);
+    if (!validation.valid || !validation.sanitized) {
+      return res.status(400).json({ ok: false, error: validation.error || 'お知らせ入力が不正です。' });
+    }
+    const nowIso = new Date().toISOString();
+    const notice: OperatorNotice = {
+      id: `ntc_${randomUUID().replace(/-/g, '').slice(0, 14)}`,
+      category: validation.sanitized.category,
+      title: validation.sanitized.title,
+      body: validation.sanitized.body,
+      pinned: validation.sanitized.pinned,
+      publishedAt: nowIso,
+      updatedAt: nowIso,
+      author: 'エセリア運営事務局',
+    };
+    opsNotices = sortNotices([notice, ...opsNotices]).slice(0, 100);
+    persistOpsNotices();
+    appendAdminAudit(
+      req.adminActor || 'admin',
+      'NOTICE_PUBLISHED',
+      `${notice.id} [${notice.category}${notice.pinned ? '/PIN' : ''}] ${notice.title}`
+    );
+    return res.status(201).json({ ok: true, notice, notices: opsNotices });
+  });
+
+  app.patch('/api/admin/notices/:noticeId', requireAdminAuth, (req: AdminRequest, res) => {
+    const noticeId = String(req.params.noticeId || '').trim();
+    if (!NOTICE_ID_PATTERN.test(noticeId)) {
+      return res.status(400).json({ ok: false, error: 'お知らせIDの形式が不正です。' });
+    }
+    const idx = opsNotices.findIndex((n) => n.id === noticeId);
+    if (idx < 0) {
+      return res.status(404).json({ ok: false, error: '指定されたお知らせが見つかりません。' });
+    }
+    const existing = opsNotices[idx];
+    const merged = {
+      category: req.body?.category ?? existing.category,
+      title: req.body?.title ?? existing.title,
+      body: req.body?.body ?? existing.body,
+      pinned: typeof req.body?.pinned === 'boolean' ? req.body.pinned : existing.pinned,
+    };
+    const validation = validateOperatorNoticeInput(merged);
+    if (!validation.valid || !validation.sanitized) {
+      return res.status(400).json({ ok: false, error: validation.error || '更新内容が不正です。' });
+    }
+    const updated: OperatorNotice = {
+      ...existing,
+      ...validation.sanitized,
+      updatedAt: new Date().toISOString(),
+    };
+    opsNotices[idx] = updated;
+    opsNotices = sortNotices(opsNotices);
+    persistOpsNotices();
+    appendAdminAudit(
+      req.adminActor || 'admin',
+      'NOTICE_UPDATED',
+      `${updated.id} [${updated.category}${updated.pinned ? '/PIN' : ''}] ${updated.title}`
+    );
+    return res.json({ ok: true, notice: updated, notices: opsNotices });
+  });
+
+  app.delete('/api/admin/notices/:noticeId', requireAdminAuth, (req: AdminRequest, res) => {
+    const noticeId = String(req.params.noticeId || '').trim();
+    if (!NOTICE_ID_PATTERN.test(noticeId)) {
+      return res.status(400).json({ ok: false, error: 'お知らせIDの形式が不正です。' });
+    }
+    const existing = opsNotices.find((n) => n.id === noticeId);
+    if (!existing) {
+      return res.status(404).json({ ok: false, error: '指定されたお知らせが見つかりません。' });
+    }
+    opsNotices = opsNotices.filter((n) => n.id !== noticeId);
+    persistOpsNotices();
+    appendAdminAudit(
+      req.adminActor || 'admin',
+      'NOTICE_DELETED',
+      `${noticeId} (${existing.title}) を削除しました`
+    );
+    return res.json({ ok: true, notices: opsNotices });
+  });
+
+  // Admin-only billing order management note
+  app.post('/api/admin/billing/:orderId/note', requireAdminAuth, (req: AdminRequest, res) => {
+    const orderId = String(req.params.orderId || '').trim();
+    if (!ORDER_ID_PATTERN.test(orderId)) {
+      return res.status(400).json({ ok: false, error: '注文IDの形式が不正です。' });
+    }
+    const order = billingOrders.get(orderId);
+    if (!order) {
+      return res.status(404).json({ ok: false, error: '注文が見つかりません。' });
+    }
+    const note = String(req.body?.adminNote || '')
+      .replace(/[\r\n\t<>]/g, ' ')
+      .trim()
+      .slice(0, 180);
+    order.adminNote = note || null;
+    billingOrders.set(order.orderId, order);
+    persistBillingOrders();
+    appendAdminAudit(
+      req.adminActor || 'admin',
+      'BILLING_NOTE_UPDATED',
+      `${orderId} (${order.playerName}) メモ更新: ${note || '(クリア)'}`
+    );
+    return res.json({ ok: true, order });
   });
 
   app.post('/api/admin/compensations', requireAdminAuth, (req: AdminRequest, res) => {
@@ -2346,6 +2656,420 @@ async function startServer() {
     }
   });
 
+  // ============================================================================
+  // LIVE P2P TRADE & AUCTION HOUSE EXCHANGE STORE (Atomic File Persistence)
+  // ============================================================================
+  const EXCHANGE_STORE_PATH = path.resolve(__dirname, 'data', 'market-exchange.json');
+  const EXCHANGE_ID_REGEX = /^[a-zA-Z0-9_-]{3,80}$/;
+  const ALLOWED_EQUIP_SLOTS = new Set(['weapon', 'head', 'chest', 'legs', 'boots', 'accessory']);
+
+  interface ServerExchangeTradeRecord {
+    id: string;
+    sellerName: string;
+    sellerKey: string;
+    item: Record<string, unknown>;
+    priceGold: number;
+    priceShards: number;
+    desc: string;
+    createdAt: number;
+    status: 'open' | 'completed' | 'cancelled';
+  }
+
+  interface ServerAuctionRecord {
+    id: string;
+    kind: 'equipment' | 'material';
+    sellerName: string;
+    sellerKey: string;
+    item?: Record<string, unknown>;
+    materialName?: string;
+    materialQuantity?: number;
+    startPriceGold: number;
+    currentBidGold: number;
+    minBidIncrement: number;
+    buyoutPriceGold: number;
+    bidCount: number;
+    highestBidderName: string | null;
+    highestBidderKey: string | null;
+    bidHistory: Array<{ bidderName: string; bidderKey: string; amount: number; at: number }>;
+    createdAt: number;
+    endsAt: number;
+    status: 'active' | 'sold' | 'expired' | 'cancelled';
+    settledByWinner?: boolean;
+    settledBySeller?: boolean;
+    isNpcListing?: boolean;
+    desc: string;
+  }
+
+  interface ServerExchangeStore {
+    trades: ServerExchangeTradeRecord[];
+    auctions: ServerAuctionRecord[];
+  }
+
+  const sanitizeExchangeText = (val: unknown, maxLen: number): string =>
+    String(val ?? '')
+      .replace(/[\u0000-\u001F\u007F<>]/g, '')
+      .trim()
+      .slice(0, maxLen);
+
+  const sanitizeActorKey = (val: unknown): string => {
+    const clean = String(val ?? '')
+      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .slice(0, 64);
+    return clean.length >= 3 ? clean : '';
+  };
+
+  const sanitizeEquipObject = (raw: unknown): Record<string, unknown> | null => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const obj = raw as Record<string, unknown>;
+    const slot = String(obj.slot || '');
+    if (!ALLOWED_EQUIP_SLOTS.has(slot)) return null;
+    const id = sanitizeExchangeText(obj.id, 64);
+    const baseName = sanitizeExchangeText(obj.baseName, 60);
+    const rarity = sanitizeExchangeText(obj.rarity, 20);
+    if (!id || !baseName || !rarity) return null;
+    return {
+      id,
+      slot,
+      rarity,
+      baseName,
+      atkBonus: Math.max(0, Math.min(50000, Math.floor(Number(obj.atkBonus) || 0))),
+      critBonus: Math.max(0, Math.min(100, Math.floor(Number(obj.critBonus) || 0))),
+      maxHpBonus: Math.max(0, Math.min(200000, Math.floor(Number(obj.maxHpBonus) || 0))),
+      maxMpBonus: Math.max(0, Math.min(100000, Math.floor(Number(obj.maxMpBonus) || 0))),
+      sellValue: Math.max(0, Math.min(5000000, Math.floor(Number(obj.sellValue) || 100))),
+      obtainedFrom: sanitizeExchangeText(obj.obtainedFrom || '取引所', 48),
+      enchants: Array.isArray(obj.enchants)
+        ? obj.enchants.slice(0, 4).map((e: any) => ({
+            id: sanitizeExchangeText(e?.id || 'enc', 32),
+            name: sanitizeExchangeText(e?.name || '刻印', 32),
+            atkBonus: Math.max(0, Math.min(5000, Math.floor(Number(e?.atkBonus) || 0))),
+            critBonus: Math.max(0, Math.min(50, Math.floor(Number(e?.critBonus) || 0))),
+            maxHpBonus: Math.max(0, Math.min(50000, Math.floor(Number(e?.maxHpBonus) || 0))),
+            maxMpBonus: Math.max(0, Math.min(50000, Math.floor(Number(e?.maxMpBonus) || 0))),
+          }))
+        : [],
+    };
+  };
+
+  const loadExchangeStore = (): ServerExchangeStore => {
+    try {
+      if (fs.existsSync(EXCHANGE_STORE_PATH)) {
+        const parsed = JSON.parse(fs.readFileSync(EXCHANGE_STORE_PATH, 'utf-8'));
+        return {
+          trades: Array.isArray(parsed?.trades) ? parsed.trades.slice(0, 120) : [],
+          auctions: Array.isArray(parsed?.auctions) ? parsed.auctions.slice(0, 120) : [],
+        };
+      }
+    } catch (err) {
+      console.error('Failed to read market-exchange.json:', err);
+    }
+    return { trades: [], auctions: [] };
+  };
+
+  let exchangeStore: ServerExchangeStore = loadExchangeStore();
+
+  const persistExchangeStore = () => {
+    try {
+      const dir = path.dirname(EXCHANGE_STORE_PATH);
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      const tmp = `${EXCHANGE_STORE_PATH}.tmp`;
+      fs.writeFileSync(
+        tmp,
+        JSON.stringify(
+          {
+            trades: exchangeStore.trades.slice(0, 120),
+            auctions: exchangeStore.auctions.slice(0, 120),
+          },
+          null,
+          2
+        ),
+        'utf-8'
+      );
+      fs.renameSync(tmp, EXCHANGE_STORE_PATH);
+    } catch (err) {
+      console.error('Failed to persist market-exchange.json:', err);
+    }
+  };
+
+  const computeServerMinIncrement = (price: number): number => {
+    if (price < 1000) return 50;
+    if (price < 5000) return 150;
+    if (price < 20000) return 500;
+    return 1000;
+  };
+
+  app.get('/api/exchange/state', exchangeReadLimiter, (_req, res) => {
+    const now = Date.now();
+    let changed = false;
+    for (const auc of exchangeStore.auctions) {
+      if (auc.status === 'active' && now >= auc.endsAt) {
+        auc.status = auc.bidCount > 0 ? 'sold' : 'expired';
+        changed = true;
+      }
+    }
+    if (changed) persistExchangeStore();
+    const openTrades = exchangeStore.trades.filter((t) => t.status === 'open');
+    const visibleAuctions = exchangeStore.auctions.filter(
+      (a) => a.status !== 'cancelled' && !(a.settledByWinner && a.settledBySeller)
+    );
+    res.json({ trades: openTrades, auctions: visibleAuctions, serverNow: now });
+  });
+
+  app.post('/api/exchange/trades', exchangeWriteLimiter, (req, res) => {
+    const body = req.body || {};
+    const sellerKey = sanitizeActorKey(body.sellerKey);
+    const sellerName = sanitizeExchangeText(body.sellerName || '冒険者', 36);
+    const item = sanitizeEquipObject(body.item);
+    const priceGold = Math.floor(Number(body.priceGold) || 0);
+    const priceShards = Math.floor(Number(body.priceShards) || 0);
+    if (!sellerKey || !item || priceGold < 100 || priceGold > 9_999_999 || priceShards < 0 || priceShards > 9999) {
+      return res.status(400).json({ error: 'Invalid trade listing payload' });
+    }
+    const requestedId =
+      typeof body.id === 'string' && EXCHANGE_ID_REGEX.test(body.id) ? body.id : null;
+    const existingTrade = requestedId ? exchangeStore.trades.find((t) => t.id === requestedId) : undefined;
+    if (existingTrade && existingTrade.sellerKey !== sellerKey) {
+      return res.status(409).json({ error: 'Listing ID conflict' });
+    }
+    const id = requestedId || `tr_srv_${Date.now()}_${randomBytes(3).toString('hex')}`;
+    const record: ServerExchangeTradeRecord = {
+      id,
+      sellerName,
+      sellerKey,
+      item,
+      priceGold,
+      priceShards,
+      desc: sanitizeExchangeText(body.desc || `${sellerName}が出品した装備`, 120),
+      createdAt: Date.now(),
+      status: 'open',
+    };
+    exchangeStore.trades = [record, ...exchangeStore.trades.filter((t) => t.id !== id)].slice(0, 120);
+    persistExchangeStore();
+    res.json({ trade: record, trades: exchangeStore.trades.filter((t) => t.status === 'open') });
+  });
+
+  app.post('/api/exchange/trades/:id/complete', exchangeWriteLimiter, (req, res) => {
+    const id = String(req.params.id || '');
+    const buyerKey = sanitizeActorKey(req.body?.buyerKey);
+    if (!EXCHANGE_ID_REGEX.test(id) || !buyerKey) {
+      return res.status(400).json({ error: 'Invalid trade completion request' });
+    }
+    const trade = exchangeStore.trades.find((t) => t.id === id);
+    if (!trade) {
+      return res.json({ ok: true, trades: exchangeStore.trades.filter((t) => t.status === 'open') });
+    }
+    if (trade.status !== 'open') {
+      return res.status(409).json({ error: 'Trade is already closed' });
+    }
+    if (trade.sellerKey === buyerKey) {
+      return res.status(400).json({ error: 'Cannot purchase your own trade listing' });
+    }
+    trade.status = 'completed';
+    persistExchangeStore();
+    res.json({ ok: true, trades: exchangeStore.trades.filter((t) => t.status === 'open') });
+  });
+
+  app.post('/api/exchange/trades/:id/cancel', exchangeWriteLimiter, (req, res) => {
+    const id = String(req.params.id || '');
+    const sellerKey = sanitizeActorKey(req.body?.sellerKey);
+    if (!EXCHANGE_ID_REGEX.test(id) || !sellerKey) {
+      return res.status(400).json({ error: 'Invalid trade cancel request' });
+    }
+    const trade = exchangeStore.trades.find((t) => t.id === id);
+    if (!trade) {
+      return res.json({ ok: true, trades: exchangeStore.trades.filter((t) => t.status === 'open') });
+    }
+    if (trade.sellerKey !== sellerKey) {
+      return res.status(403).json({ error: 'Not owner of this trade listing' });
+    }
+    trade.status = 'cancelled';
+    persistExchangeStore();
+    res.json({ ok: true, trades: exchangeStore.trades.filter((t) => t.status === 'open') });
+  });
+
+  app.post('/api/exchange/auctions', exchangeWriteLimiter, (req, res) => {
+    const body = req.body || {};
+    const sellerKey = sanitizeActorKey(body.sellerKey);
+    const sellerName = sanitizeExchangeText(body.sellerName || '冒険者', 36);
+    const kind = body.kind === 'material' ? 'material' : 'equipment';
+    const startPriceGold = Math.floor(Number(body.startPriceGold) || 0);
+    const buyoutPriceGold = Math.floor(Number(body.buyoutPriceGold) || 0);
+    const durationMinutes = Math.max(5, Math.min(240, Math.floor(Number(body.durationMinutes) || 30)));
+    const minInc = computeServerMinIncrement(startPriceGold);
+
+    if (
+      !sellerKey ||
+      startPriceGold < 100 ||
+      startPriceGold > 9_999_999 ||
+      buyoutPriceGold < startPriceGold + minInc ||
+      buyoutPriceGold > 9_999_999
+    ) {
+      return res.status(400).json({ error: 'Invalid auction price parameters' });
+    }
+
+    let item: Record<string, unknown> | undefined;
+    let materialName: string | undefined;
+    let materialQuantity: number | undefined;
+
+    if (kind === 'equipment') {
+      const sanitized = sanitizeEquipObject(body.item);
+      if (!sanitized) return res.status(400).json({ error: 'Invalid equipment item' });
+      item = sanitized;
+    } else {
+      materialName = sanitizeExchangeText(body.materialName, 48);
+      materialQuantity = Math.floor(Number(body.materialQuantity) || 0);
+      if (!materialName || materialQuantity < 1 || materialQuantity > 99) {
+        return res.status(400).json({ error: 'Invalid material auction payload' });
+      }
+    }
+
+    const now = Date.now();
+    const requestedId =
+      typeof body.id === 'string' && EXCHANGE_ID_REGEX.test(body.id) ? body.id : null;
+    const existingAuc = requestedId ? exchangeStore.auctions.find((a) => a.id === requestedId) : undefined;
+    if (existingAuc && existingAuc.sellerKey !== sellerKey) {
+      return res.status(409).json({ error: 'Auction ID conflict' });
+    }
+    const id = requestedId || `auc_srv_${now}_${randomBytes(3).toString('hex')}`;
+    const record: ServerAuctionRecord = {
+      id,
+      kind,
+      sellerName,
+      sellerKey,
+      item,
+      materialName,
+      materialQuantity,
+      startPriceGold,
+      currentBidGold: startPriceGold,
+      minBidIncrement: minInc,
+      buyoutPriceGold,
+      bidCount: 0,
+      highestBidderName: null,
+      highestBidderKey: null,
+      bidHistory: [],
+      createdAt: now,
+      endsAt: now + durationMinutes * 60 * 1000,
+      status: 'active',
+      isNpcListing: false,
+      desc: sanitizeExchangeText(body.desc || `${sellerName}のオークション出品`, 120),
+    };
+    exchangeStore.auctions = [record, ...exchangeStore.auctions.filter((a) => a.id !== id)].slice(0, 120);
+    persistExchangeStore();
+    res.json({ auction: record });
+  });
+
+  app.post('/api/exchange/auctions/:id/bid', exchangeWriteLimiter, (req, res) => {
+    const id = String(req.params.id || '');
+    const bidderKey = sanitizeActorKey(req.body?.bidderKey);
+    const bidderName = sanitizeExchangeText(req.body?.bidderName || '冒険者', 36);
+    const bidAmount = Math.floor(Number(req.body?.bidAmount) || 0);
+    if (!EXCHANGE_ID_REGEX.test(id) || !bidderKey || bidAmount < 100 || bidAmount > 9_999_999) {
+      return res.status(400).json({ error: 'Invalid bid payload' });
+    }
+    const auc = exchangeStore.auctions.find((a) => a.id === id);
+    if (!auc) return res.json({ ok: true });
+    const now = Date.now();
+    if (auc.status !== 'active' || now >= auc.endsAt) {
+      return res.status(409).json({ error: 'Auction already ended' });
+    }
+    if (auc.sellerKey === bidderKey) {
+      return res.status(400).json({ error: 'Cannot bid on your own auction' });
+    }
+    const minNext = auc.bidCount === 0 ? auc.startPriceGold : Math.min(auc.buyoutPriceGold, auc.currentBidGold + auc.minBidIncrement);
+    if (bidAmount < minNext) {
+      return res.status(400).json({ error: `Bid must be at least ${minNext}` });
+    }
+    if (bidAmount >= auc.buyoutPriceGold) {
+      auc.currentBidGold = auc.buyoutPriceGold;
+      auc.bidCount += 1;
+      auc.highestBidderName = bidderName;
+      auc.highestBidderKey = bidderKey;
+      auc.status = 'sold';
+      auc.settledByWinner = true;
+      auc.endsAt = now;
+      auc.bidHistory = [{ bidderName: `${bidderName}（即決）`, bidderKey, amount: auc.buyoutPriceGold, at: now }, ...auc.bidHistory].slice(0, 12);
+    } else {
+      auc.currentBidGold = bidAmount;
+      auc.minBidIncrement = computeServerMinIncrement(bidAmount);
+      auc.bidCount += 1;
+      auc.highestBidderName = bidderName;
+      auc.highestBidderKey = bidderKey;
+      if (auc.endsAt - now < 60_000) auc.endsAt = now + 60_000;
+      auc.bidHistory = [{ bidderName, bidderKey, amount: bidAmount, at: now }, ...auc.bidHistory].slice(0, 12);
+    }
+    persistExchangeStore();
+    res.json({ ok: true, auction: auc });
+  });
+
+  app.post('/api/exchange/auctions/:id/buyout', exchangeWriteLimiter, (req, res) => {
+    const id = String(req.params.id || '');
+    const buyerKey = sanitizeActorKey(req.body?.buyerKey);
+    const buyerName = sanitizeExchangeText(req.body?.buyerName || '冒険者', 36);
+    if (!EXCHANGE_ID_REGEX.test(id) || !buyerKey) {
+      return res.status(400).json({ error: 'Invalid buyout request' });
+    }
+    const auc = exchangeStore.auctions.find((a) => a.id === id);
+    if (!auc) return res.json({ ok: true });
+    const now = Date.now();
+    if (auc.status !== 'active' || now >= auc.endsAt) {
+      return res.status(409).json({ error: 'Auction already ended' });
+    }
+    if (auc.sellerKey === buyerKey) {
+      return res.status(400).json({ error: 'Cannot buyout your own auction' });
+    }
+    auc.currentBidGold = auc.buyoutPriceGold;
+    auc.bidCount += 1;
+    auc.highestBidderName = buyerName;
+    auc.highestBidderKey = buyerKey;
+    auc.status = 'sold';
+    auc.settledByWinner = true;
+    auc.endsAt = now;
+    auc.bidHistory = [{ bidderName: `${buyerName}（即決）`, bidderKey: buyerKey, amount: auc.buyoutPriceGold, at: now }, ...auc.bidHistory].slice(0, 12);
+    persistExchangeStore();
+    res.json({ ok: true, auction: auc });
+  });
+
+  app.post('/api/exchange/auctions/:id/cancel', exchangeWriteLimiter, (req, res) => {
+    const id = String(req.params.id || '');
+    const sellerKey = sanitizeActorKey(req.body?.sellerKey);
+    if (!EXCHANGE_ID_REGEX.test(id) || !sellerKey) {
+      return res.status(400).json({ error: 'Invalid auction cancel request' });
+    }
+    const auc = exchangeStore.auctions.find((a) => a.id === id);
+    if (!auc) return res.json({ ok: true });
+    if (auc.sellerKey !== sellerKey) {
+      return res.status(403).json({ error: 'Not owner of this auction' });
+    }
+    if (auc.status !== 'active' || auc.bidCount > 0) {
+      return res.status(409).json({ error: 'Cannot cancel an auction that has bids or already ended' });
+    }
+    auc.status = 'cancelled';
+    auc.settledBySeller = true;
+    persistExchangeStore();
+    res.json({ ok: true, auction: auc });
+  });
+
+  app.post('/api/exchange/auctions/:id/settle', exchangeWriteLimiter, (req, res) => {
+    const id = String(req.params.id || '');
+    const actorKey = sanitizeActorKey(req.body?.actorKey);
+    if (!EXCHANGE_ID_REGEX.test(id) || !actorKey) {
+      return res.status(400).json({ error: 'Invalid settle request' });
+    }
+    const auc = exchangeStore.auctions.find((a) => a.id === id);
+    if (!auc) return res.json({ ok: true });
+    const now = Date.now();
+    if (auc.status === 'active' && now >= auc.endsAt) {
+      auc.status = auc.bidCount > 0 ? 'sold' : 'expired';
+    }
+    if (auc.status === 'active' || auc.status === 'cancelled') {
+      return res.status(409).json({ error: 'Auction is not ready for settlement' });
+    }
+    if (auc.highestBidderKey === actorKey) auc.settledByWinner = true;
+    if (auc.sellerKey === actorKey) auc.settledBySeller = true;
+    persistExchangeStore();
+    res.json({ ok: true, auction: auc });
+  });
+
   app.get('/api/trades', requireAuth, async (_req: AuthRequest, res) => {
     try {
       const trades = await getAllOpenTrades();
@@ -2359,14 +3083,20 @@ async function startServer() {
   app.post('/api/trades', requireAuth, async (req: AuthRequest, res) => {
     try {
       const uid = req.user!.uid;
-      const { traderName, offeredItemJson, requestedGold, requestedShards } = req.body || {};
+      const body = req.body || {};
+      const rawItem = body.offeredItemJson ?? body.itemJson;
+      const goldVal = Math.max(100, Math.min(9_999_999, Math.floor(Number(body.requestedGold ?? body.priceGold) || 500)));
+      const shardsVal = Math.max(0, Math.min(9999, Math.floor(Number(body.requestedShards ?? body.priceShards) || 0)));
+      if (!rawItem) {
+        return res.status(400).json({ error: 'Missing offered item payload' });
+      }
       const created = await createTradeListing({
         uid,
-        traderName: String(traderName || '冒険者'),
+        traderName: sanitizeExchangeText(body.traderName || '冒険者', 36),
         offeredItemJson:
-          typeof offeredItemJson === 'string' ? offeredItemJson : JSON.stringify(offeredItemJson),
-        requestedGold: Number(requestedGold) || 0,
-        requestedShards: Number(requestedShards) || 0,
+          typeof rawItem === 'string' ? rawItem : JSON.stringify(rawItem),
+        requestedGold: goldVal,
+        requestedShards: shardsVal,
       });
       const trades = await getAllOpenTrades();
       res.json({ created, trades });
@@ -2379,6 +3109,10 @@ async function startServer() {
   app.post('/api/trades/:id/complete', requireAuth, async (req: AuthRequest, res) => {
     try {
       const tradeId = Number(req.params.id);
+      if (!Number.isInteger(tradeId) || tradeId <= 0) {
+        const trades = await getAllOpenTrades();
+        return res.json({ trades });
+      }
       await completeTradeListing(tradeId);
       const trades = await getAllOpenTrades();
       res.json({ trades });

@@ -93,6 +93,7 @@ import {
   shouldInfiniteBossSummon,
   getInfiniteBossSummonCooldownSec,
   ActiveTreasureHunt,
+  EXPANDED_MONSTER_SPECS,
   TreasureCompassInfo,
   TREASURE_MAP_META,
   computeTreasureCompass,
@@ -1800,7 +1801,13 @@ interface MonsterEntity {
         raid_boss: raidRankCfg
           ? `[Rank ${raidRankCfg.rank}] ${RAID_BOSS_CONFIG.name}`
           : RAID_BOSS_CONFIG.name,
-      };
+        ...(Object.fromEntries(
+          EXPANDED_MONSTER_SPECS.map((spec) => [
+            spec.archetype,
+            `${reinfPrefix}${labTag}${spec.name}`,
+          ])
+        ) as Record<string, string>),
+      } as Record<EnemyCombatArchetype, string>;
 
       const pattern = getEnemyBehaviorPattern(archetype);
       const diffCfg = getDifficultyConfig();
@@ -1955,6 +1962,10 @@ interface MonsterEntity {
         'skeleton_swordsman',
         'goblin_axeman',
         'dark_mage_staff',
+        'killer_hornet',
+        'shadow_panther',
+        'royal_guard_bee',
+        'obsidian_scorpion',
       ];
       const normalSpawnCount = Math.min(9, 5 + Math.floor(floor / 6));
       for (let i = 0; i < normalSpawnCount; i++) {
@@ -1983,6 +1994,10 @@ interface MonsterEntity {
         'frost_wolf',
         'skeleton_swordsman',
         'orc_halberdier',
+        'crystal_beetle',
+        'frost_bee',
+        'polar_bear',
+        'tundra_elk',
       ];
       const normalSpawnCount = Math.min(9, 5 + Math.floor(floor / 5));
       for (let i = 0; i < normalSpawnCount; i++) {
@@ -2006,7 +2021,7 @@ interface MonsterEntity {
       }
     }
 
-    // 16 Overworld monsters outside safe zones (weather-weighted) + 10 New Biome/Armed Species + Infinite Floor 1 Boss + Underground Labyrinth Floor 1 + Second Labyrinth Floor 1 + Waiting Raid Boss
+    // 16 Overworld monsters outside safe zones (weather-weighted) + Biome/Armed + 25 Expanded Bee/Animal/Nature Species
     const initialWeather = stateRef.current.weather || 'sunny';
     for (let i = 0; i < 16; i++) {
       spawnMonsterEntity(pickMonsterArchetypeForWeather(initialWeather, (i + 0.5) / 16), i, false);
@@ -2017,17 +2032,43 @@ interface MonsterEntity {
       { archetype: 'frost_wolf', x: 194, z: 118 },
       { archetype: 'snow_yeti', x: 116, z: 186 },
       { archetype: 'frost_knight_lance', x: 196, z: 174 },
+      { archetype: 'frost_bee', x: 104, z: 152 },
+      { archetype: 'snow_owl', x: 188, z: 104 },
+      { archetype: 'tundra_elk', x: 126, z: 192 },
+      { archetype: 'polar_bear', x: 198, z: 158 },
+      { archetype: 'crystal_beetle', x: 102, z: 172 },
+      { archetype: 'starlight_ram', x: 178, z: 192 },
       // Volcanic Caldera Biome (around -145, 135)
       { archetype: 'magma_golem', x: -130, z: 112 },
       { archetype: 'orc_halberdier', x: -168, z: 148 },
       { archetype: 'dark_mage_staff', x: -120, z: 162 },
+      { archetype: 'crimson_vespa', x: -112, z: 124 },
+      { archetype: 'lava_salamander', x: -158, z: 118 },
+      { archetype: 'ember_hound', x: -140, z: 168 },
+      { archetype: 'obsidian_scorpion', x: -178, z: 132 },
       // Sakura Spirit Forest Biome (around 155, 0)
       { archetype: 'sakura_kitsune', x: 142, z: -26 },
       { archetype: 'sakura_kitsune', x: 172, z: 24 },
       { archetype: 'skeleton_swordsman', x: 132, z: 18 },
-      // Plains Outskirts Armed / Crystal Monsters
+      { archetype: 'venom_wasp', x: 148, z: -42 },
+      { archetype: 'royal_guard_bee', x: 184, z: -8 },
+      { archetype: 'forest_bear', x: 138, z: 40 },
+      { archetype: 'emerald_serpent', x: 166, z: -32 },
+      { archetype: 'sakura_crane', x: 180, z: 36 },
+      { archetype: 'gale_mantis', x: 124, z: -12 },
+      // Plains Outskirts (Bees, Animals, Tortoise, Armed & Crystal Monsters)
       { archetype: 'goblin_axeman', x: 42, z: 48 },
       { archetype: 'crystal_wyrm', x: 88, z: -22 },
+      { archetype: 'honey_bee', x: 46, z: -28 },
+      { archetype: 'honey_bee', x: 58, z: -18 },
+      { archetype: 'killer_hornet', x: 74, z: -38 },
+      { archetype: 'golden_bumblebee', x: 64, z: 40 },
+      { archetype: 'thunder_hornet', x: -72, z: 26 },
+      { archetype: 'wild_boar', x: -48, z: -28 },
+      { archetype: 'shadow_panther', x: -84, z: -56 },
+      { archetype: 'thunder_stag', x: 76, z: 12 },
+      { archetype: 'crimson_hawk', x: -38, z: 68 },
+      { archetype: 'moss_tortoise', x: -56, z: 34 },
     ];
     biomeSpeciesSpawns.forEach((sp, idx) => {
       spawnMonsterEntity(sp.archetype, 20 + idx, false, undefined, undefined, true, {

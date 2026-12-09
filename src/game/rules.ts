@@ -11,6 +11,14 @@ import {
   type TreasureHuntState,
 } from './astral';
 export * from './astral';
+import {
+  AUTHENTIC_CRAFTING_MATERIALS,
+  EXPANDED_MONSTER_MAP,
+  EXPANDED_MONSTER_SPECS,
+  isExpandedMonsterArchetype,
+  type ExpandedMonsterArchetype,
+} from './expandedMonsters';
+export * from './expandedMonsters';
 
 export type EquipmentRarityId =
   | 'E'
@@ -509,6 +517,7 @@ export interface RecipeDefinition {
   category: 'Cooking' | 'Alchemy';
   requiredMaterial: string;
   requiredCount: number;
+  extraMaterials?: Array<{ name: string; count: number }>;
   unlockAlchemyLv?: number;
   alchemyExpReward?: number;
   effectText: string;
@@ -747,7 +756,8 @@ export interface MonsterDropItemDefinition {
     | 'dark_mage_staff'
     | 'frost_knight_lance'
     | 'santa_boss'
-    | 'namahage_boss';
+    | 'namahage_boss'
+    | ExpandedMonsterArchetype;
   sourceMonster: string;
   rarityLabel: string;
   unitPrice: number;
@@ -890,19 +900,37 @@ export const MONSTER_DROP_ITEMS: MonsterDropItemDefinition[] = [
     unitPrice: 1900,
     desc: '1月限定の来訪神なまはげが遺した迫力満点の赤鬼面。厄除けの縁起物として超高値で取引される。',
   },
+  ...EXPANDED_MONSTER_SPECS.map((spec) => ({
+    id: spec.dropItemId,
+    name: spec.dropName,
+    archetype: spec.archetype,
+    sourceMonster: `${spec.name} (${spec.habitat})`,
+    rarityLabel: spec.dropRarity,
+    unitPrice: spec.dropSellPrice,
+    desc: spec.dropDescription,
+  })),
 ];
 
 export function getMonsterDropForKill(
   archetype: string,
   isInfiniteBoss: boolean,
   isLabyrinthMonster: boolean,
-  isBoss: boolean
-): { item: MonsterDropItemDefinition; quantity: number } {
+  isBoss: boolean,
+  rng0to1: number = Math.random()
+): {
+  item: MonsterDropItemDefinition;
+  quantity: number;
+  bonusMaterial?: { name: string; quantity: number };
+} {
+  const safeRoll = Number.isFinite(rng0to1) ? Math.max(0, Math.min(0.999999, rng0to1)) : 0.5;
+  const secondaryRoll = (safeRoll * 7.31 + 0.17) % 1;
+
   let targetArchetype: MonsterDropItemDefinition['archetype'] = 'goblin';
   if (archetype === 'namahage_boss') targetArchetype = 'namahage_boss';
   else if (archetype === 'santa_boss') targetArchetype = 'santa_boss';
   else if (archetype === 'raid_boss') targetArchetype = 'raid_boss';
   else if (isInfiniteBoss) targetArchetype = 'infinite_boss';
+  else if (isExpandedMonsterArchetype(archetype) && !isBoss) targetArchetype = archetype;
   else if (isLabyrinthMonster) targetArchetype = 'labyrinth_guardian';
   else if (archetype === 'boss' || isBoss) targetArchetype = 'boss';
   else if (
@@ -926,18 +954,75 @@ export function getMonsterDropForKill(
 
   const item =
     MONSTER_DROP_ITEMS.find((d) => d.archetype === targetArchetype) || MONSTER_DROP_ITEMS[0];
-  const quantity =
+
+  // Slightly boosted relic drop quantities to incentivize authentic equipment crafting
+  const isMajorBoss =
+    targetArchetype === 'boss' ||
+    targetArchetype === 'infinite_boss' ||
+    targetArchetype === 'santa_boss' ||
+    targetArchetype === 'namahage_boss';
+
+  const baseQty =
     targetArchetype === 'raid_boss'
+      ? 4
+      : isMajorBoss
       ? 3
-      : targetArchetype === 'boss' ||
-        targetArchetype === 'infinite_boss' ||
-        targetArchetype === 'santa_boss' ||
-        targetArchetype === 'namahage_boss'
-      ? 2
       : isLabyrinthMonster && isBoss
       ? 2
       : 1;
-  return { item, quantity };
+  const extraQtyChance =
+    targetArchetype === 'raid_boss'
+      ? 0.5
+      : isMajorBoss
+      ? 0.4
+      : isLabyrinthMonster && isBoss
+      ? 0.45
+      : 0.35;
+  const quantity = baseQty + (safeRoll < extraQtyChance ? 1 : 0);
+
+  // Authentic crafting material drop (relics from bees, animals, labyrinths, and bosses)
+  let bonusMaterial: { name: string; quantity: number } | undefined;
+  if (targetArchetype === 'raid_boss' || targetArchetype === 'infinite_boss') {
+    bonusMaterial = { name: '古龍の紅蓮聖核', quantity: secondaryRoll < 0.4 ? 2 : 1 };
+  } else if (isMajorBoss) {
+    bonusMaterial = { name: '古龍の紅蓮聖核', quantity: 1 };
+  } else if (isExpandedMonsterArchetype(archetype)) {
+    const spec = EXPANDED_MONSTER_MAP[archetype];
+    if (safeRoll < spec.craftingMaterialChance) {
+      bonusMaterial = {
+        name: spec.craftingMaterialName,
+        quantity: secondaryRoll < 0.25 ? 2 : 1,
+      };
+    }
+  } else if (
+    targetArchetype === 'labyrinth_guardian' ||
+    archetype === 'golem' ||
+    archetype === 'magma_golem' ||
+    archetype === 'crystal_wyrm' ||
+    targetArchetype === 'skeleton_swordsman'
+  ) {
+    if (safeRoll < 0.55) {
+      bonusMaterial = { name: '深淵の錬成核', quantity: 1 };
+    }
+  } else if (archetype === 'frost_wolf' || archetype === 'sakura_kitsune') {
+    if (safeRoll < 0.58) {
+      bonusMaterial = {
+        name: secondaryRoll < 0.45 ? '霊獣の魔導牙' : '野獣の極上剛革',
+        quantity: 1,
+      };
+    }
+  } else if (archetype === 'snow_yeti') {
+    if (safeRoll < 0.62) {
+      bonusMaterial = { name: '野獣の極上剛革', quantity: 1 };
+    }
+  } else if (safeRoll < 0.38) {
+    bonusMaterial = {
+      name: secondaryRoll < 0.5 ? '蜂王の硬質毒針' : '野獣の極上剛革',
+      quantity: 1,
+    };
+  }
+
+  return { item, quantity, bonusMaterial };
 }
 
 export const BUYBACK_CATALOG: BuybackItemConfig[] = [
@@ -971,6 +1056,12 @@ export const BUYBACK_CATALOG: BuybackItemConfig[] = [
     unitPrice: 600,
     desc: '保有している精錬魔石を即座に換金',
   },
+  ...AUTHENTIC_CRAFTING_MATERIALS.map((m) => ({
+    name: m.name,
+    category: 'material' as const,
+    unitPrice: m.sellPrice,
+    desc: `${m.sourceHint}（${m.rarity}）`,
+  })),
   ...MONSTER_DROP_ITEMS.map((d) => ({
     name: d.name,
     category: 'material' as const,
@@ -1373,12 +1464,61 @@ export const RECIPES: RecipeDefinition[] = [
     category: 'Alchemy',
     requiredMaterial: '星辰の魔晶石',
     requiredCount: 2,
+    extraMaterials: [{ name: '黄金ローヤルゼリー', count: 1 }],
     unlockAlchemyLv: 7,
     alchemyExpReward: 120,
     effectText: 'ATK +75 / 会心 +22% & HP/MP全快',
     healHp: 9999,
     restoreMp: 9999,
     buff: { name: '賢者の加護 (ATK+75/会心+22%)', atkBonus: 75, critBonus: 22 },
+  },
+  {
+    id: 'royal_honey_elixir',
+    name: '黄金ローヤル・極上蜜薬',
+    category: 'Alchemy',
+    requiredMaterial: '黄金ローヤルゼリー',
+    requiredCount: 2,
+    extraMaterials: [{ name: '生命の薬草', count: 2 }],
+    unlockAlchemyLv: 3,
+    alchemyExpReward: 70,
+    effectText: 'ATK +42 / 会心 +14% & HP/MP全回復',
+    healHp: 9999,
+    restoreMp: 9999,
+    buff: { name: '黄金蜜の活力 (ATK+42/会心+14%)', atkBonus: 42, critBonus: 14 },
+  },
+  {
+    id: 'spirit_fang_roast',
+    name: '霊獣牙と竜肉の秘伝ロースト',
+    category: 'Cooking',
+    requiredMaterial: '霊獣の魔導牙',
+    requiredCount: 2,
+    extraMaterials: [
+      { name: 'ドラゴンの霜降り肉', count: 2 },
+      { name: '野獣の極上剛革', count: 1 },
+    ],
+    unlockAlchemyLv: 4,
+    alchemyExpReward: 95,
+    effectText: 'ATK +62 / 会心 +18% & HP全回復',
+    healHp: 9999,
+    restoreMp: 600,
+    buff: { name: '霊獣の咆哮 (ATK+62/会心+18%)', atkBonus: 62, critBonus: 18 },
+  },
+  {
+    id: 'abyssal_nectar_potion',
+    name: '深淵聖核の覇王霊酒',
+    category: 'Alchemy',
+    requiredMaterial: '深淵の錬成核',
+    requiredCount: 2,
+    extraMaterials: [
+      { name: '黄金ローヤルゼリー', count: 2 },
+      { name: '古龍の紅蓮聖核', count: 1 },
+    ],
+    unlockAlchemyLv: 6,
+    alchemyExpReward: 150,
+    effectText: 'ATK +105 / 会心 +26% & 完全回復',
+    healHp: 9999,
+    restoreMp: 9999,
+    buff: { name: '覇王覚醒 (ATK+105/会心+26%)', atkBonus: 105, critBonus: 26 },
   },
 ];
 
@@ -1478,8 +1618,8 @@ function getRarityWeightPool(
 }
 
 /**
- * Rebalanced equipment/weapon/accessory drop probability from defeated monsters.
- * Prevents over-dropping from regular field mobs while keeping bosses rewarding.
+ * Halved equipment/weapon/accessory drop probability from defeated monsters and bosses
+ * to encourage players to gather monster relics and craft authentic equipment.
  */
 export function getEquipmentDropChance(params: {
   isBoss?: boolean;
@@ -1488,12 +1628,13 @@ export function getEquipmentDropChance(params: {
   isRaidBoss?: boolean;
   isInfiniteBoss?: boolean;
   isChristmasBoss?: boolean;
+  isEventBoss?: boolean;
 }): number {
-  if (params.isRaidBoss || params.isInfiniteBoss || params.isChristmasBoss) return 0.72;
-  if (params.isBoss) return 0.52;
-  if (params.isMiniBoss) return 0.30;
-  if (params.isDungeonElite) return 0.16;
-  return 0.09;
+  if (params.isRaidBoss || params.isInfiniteBoss || params.isChristmasBoss || params.isEventBoss) return 0.36;
+  if (params.isMiniBoss) return 0.15;
+  if (params.isBoss) return 0.26;
+  if (params.isDungeonElite) return 0.08;
+  return 0.045;
 }
 
 export function rollEquipmentRarity(
@@ -2649,20 +2790,26 @@ export function craftRecipe(
     };
   }
 
-  const currentCount = materials[recipe.requiredMaterial] || 0;
-  if (currentCount < recipe.requiredCount) {
-    return {
-      success: false,
-      updatedPlayer: player,
-      updatedMaterials: materials,
-      message: `素材【${recipe.requiredMaterial}】が足りません！フィールドで採取してください。`,
-    };
+  const requiredList: Array<{ name: string; count: number }> = [
+    { name: recipe.requiredMaterial, count: recipe.requiredCount },
+    ...(recipe.extraMaterials || []),
+  ];
+  for (const req of requiredList) {
+    const owned = materials[req.name] || 0;
+    if (owned < req.count) {
+      return {
+        success: false,
+        updatedPlayer: player,
+        updatedMaterials: materials,
+        message: `素材【${req.name}】が足りません（所持 ${owned} / 必要 ${req.count}）。フィールド採取やモンスター討伐で集めましょう！`,
+      };
+    }
   }
 
-  const updatedMaterials = {
-    ...materials,
-    [recipe.requiredMaterial]: currentCount - recipe.requiredCount,
-  };
+  const updatedMaterials = { ...materials };
+  for (const req of requiredList) {
+    updatedMaterials[req.name] = Math.max(0, (updatedMaterials[req.name] || 0) - req.count);
+  }
 
   const enhancedBuff = recipe.buff
     ? {
@@ -4676,10 +4823,25 @@ export function executePlayerTrade(
   updatedPlayer: PlayerState;
   message: string;
 } {
+  if (offer.isOwnListing) {
+    return {
+      success: false,
+      updatedPlayer: player,
+      message: '自分自身の出品は購入できません。取り消す場合は「出品取消」を使用してください。',
+    };
+  }
   const curShards = player.equipShards || 0;
-  const costGold = offer.priceGold ?? offer.requestedGold ?? 0;
-  const costShards = offer.priceShards ?? offer.requestedShards ?? 0;
+  const costGold = Math.max(0, Math.floor(offer.priceGold ?? offer.requestedGold ?? 0));
+  const costShards = Math.max(0, Math.floor(offer.priceShards ?? offer.requestedShards ?? 0));
   const targetItem = offer.item || offer.offeredItem;
+
+  if (!targetItem) {
+    return {
+      success: false,
+      updatedPlayer: player,
+      message: 'トレード対象の装備データが見つかりません。',
+    };
+  }
 
   if (player.gold < costGold || curShards < costShards) {
     return {
@@ -4729,15 +4891,15 @@ export function createPlayerTradeListingFromBag(
     };
   }
 
-  const cleanGold = Math.max(500, requestedGold);
-  const cleanShards = Math.max(1, requestedShards);
+  const cleanGold = Math.min(9_999_999, Math.max(100, Math.floor(Number(requestedGold) || 500)));
+  const cleanShards = Math.min(9999, Math.max(0, Math.floor(Number(requestedShards) || 0)));
   const normalizedItem: EquipmentItem = {
     ...item,
     enchants: item.enchants || [],
   };
 
   const newOffer: PlayerTradeOffer = {
-    id: `tr_user_${Date.now()}`,
+    id: `tr_user_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     sellerName: `${player.name} (あなた)`,
     traderName: `${player.name} (あなた)`,
     item: normalizedItem,
@@ -4750,12 +4912,9 @@ export function createPlayerTradeListingFromBag(
     isOwnListing: true,
   };
 
-  const brokerageAdvanceGold = Math.round(item.sellValue * 0.65);
   const updatedPlayer: PlayerState = {
     ...player,
-    gold: player.gold + brokerageAdvanceGold,
-    equipShards: (player.equipShards || 0) + cleanShards,
-    fulfillmentPts: (player.fulfillmentPts || 0) + 22,
+    fulfillmentPts: (player.fulfillmentPts || 0) + 12,
     equipmentBag: bag.filter((b) => b.id !== item.id),
   };
 
@@ -4764,7 +4923,7 @@ export function createPlayerTradeListingFromBag(
     offer: newOffer,
     newOffer,
     updatedPlayer,
-    message: `📦【トレード出品完了】≪${item.rarity}≫『${item.baseName}』をプレイヤー間取引所に出品し、前渡買取金 +${brokerageAdvanceGold.toLocaleString()} G・結晶 +${cleanShards}個 ＆ 生活充実度 +22pt を獲得しました！`,
+    message: `📦【トレード出品完了】≪${item.rarity}≫『${item.baseName}』を ${cleanGold.toLocaleString()} G${cleanShards > 0 ? ` + 結晶${cleanShards}個` : ''} で取引所へ出品しました！（生活充実度 +12pt・未成立時はいつでも出品取消可能）`,
   };
 }
 
@@ -4788,7 +4947,8 @@ export type EnemyCombatArchetype =
   | 'dark_mage_staff'
   | 'frost_knight_lance'
   | 'santa_boss'
-  | 'namahage_boss';
+  | 'namahage_boss'
+  | ExpandedMonsterArchetype;
 
 export interface EnemyPhaseBehaviorConfig {
   label: string;
@@ -4833,11 +4993,69 @@ export interface EnemyBehaviorPattern {
 
 export const PLAYER_HITBOX_CONFIG = bossBehaviorsData.playerHitbox;
 export const RAID_BOSS_CONFIG = bossBehaviorsData.raidBossConfig;
-export const MONSTER_SPAWN_NAMES = monstersData.spawnNames;
-export const ENEMY_BEHAVIOR_PATTERNS = bossBehaviorsData.archetypes as Record<
-  EnemyCombatArchetype,
-  EnemyBehaviorPattern
->;
+
+const EXPANDED_SPAWN_NAMES: Record<string, string> = Object.fromEntries(
+  EXPANDED_MONSTER_SPECS.map((spec) => [spec.archetype, spec.name])
+);
+
+export const MONSTER_SPAWN_NAMES = {
+  ...monstersData.spawnNames,
+  field: {
+    ...monstersData.spawnNames.field,
+    ...EXPANDED_SPAWN_NAMES,
+  },
+  dungeon: {
+    ...monstersData.spawnNames.dungeon,
+    ...EXPANDED_SPAWN_NAMES,
+  },
+  labyrinthPrefixes: {
+    ...monstersData.spawnNames.labyrinthPrefixes,
+    ...EXPANDED_SPAWN_NAMES,
+  },
+};
+
+const EXPANDED_BEHAVIOR_PATTERNS: Record<ExpandedMonsterArchetype, EnemyBehaviorPattern> =
+  Object.fromEntries(
+    EXPANDED_MONSTER_SPECS.map((spec) => {
+      const policy: EnemyBehaviorPattern['policy'] =
+        spec.aiStyle === 'ranged_kite'
+          ? 'ranged_kiter'
+          : spec.aiStyle === 'heavy_slam'
+          ? 'heavy_charger'
+          : 'melee_swarmer';
+      const pattern: EnemyBehaviorPattern = {
+        policy,
+        baseHp: Math.round(145 + spec.threatLevel * 75 * spec.scale),
+        maxStagger: Math.round(80 + spec.threatLevel * 22),
+        hitboxRadius: Number((1.15 * spec.scale).toFixed(2)),
+        encounterRadius: spec.aggroRadius,
+        hudSyncRadius: spec.aggroRadius + 6,
+        engageRange: spec.aggroRadius + 4,
+        stopRange: spec.aiStyle === 'ranged_kite' ? Math.max(5.5, spec.attackRange - 1.5) : Math.max(2.1, spec.attackRange - 0.5),
+        kiteMaxRange: spec.aiStyle === 'ranged_kite' ? spec.attackRange + 3.5 : undefined,
+        moveSpeed: spec.moveSpeed,
+        retreatSpeed: spec.aiStyle === 'ranged_kite' ? Number((spec.moveSpeed * 0.72).toFixed(2)) : undefined,
+        allyStaggerGain: 14,
+        allyRaidSynergyMultiplier: 1.15,
+        phases: {
+          phase1: {
+            label: spec.signatureSkill,
+            triggerRange: spec.attackRange,
+            strikeRadius: Number(Math.max(2.2, Math.min(4.8, spec.attackRange * 0.65)).toFixed(2)),
+            baseDamage: Math.round(14 * spec.damageMultiplier + spec.threatLevel * 4),
+            windupSec: Number((spec.telegraphMs / 1000).toFixed(2)),
+            cooldownSec: Number((spec.attackCooldownMs / 1000).toFixed(2)),
+          },
+        },
+      };
+      return [spec.archetype, pattern];
+    })
+  ) as Record<ExpandedMonsterArchetype, EnemyBehaviorPattern>;
+
+export const ENEMY_BEHAVIOR_PATTERNS = {
+  ...(bossBehaviorsData.archetypes as Record<string, EnemyBehaviorPattern>),
+  ...EXPANDED_BEHAVIOR_PATTERNS,
+} as Record<EnemyCombatArchetype, EnemyBehaviorPattern>;
 
 /** Small player collision radius against dungeon walls and obstacles */
 export const PLAYER_COLLISION_RADIUS = PLAYER_HITBOX_CONFIG.collisionRadius;
@@ -6020,8 +6238,8 @@ export function resolveArenaVictory(
 // ROYAL CASINO SYSTEM (Coins, Slots, High & Low, European Roulette, Prizes)
 // ============================================================================
 
-export const CASINO_COIN_BUY_RATE = 20;
-export const CASINO_COIN_SELL_RATE = 22;
+export const CASINO_COIN_BUY_RATE = 1000;
+export const CASINO_COIN_SELL_RATE = 800;
 
 export function buyCasinoCoins(
   player: PlayerState,
@@ -6666,7 +6884,12 @@ export function shouldInfiniteBossSummon(params: {
 // DIRECT EQUIPMENT CRAFTING (NO MINIGAME) & MULTIPLAYER PEER HELPERS
 // ============================================================================
 
-export type ForgeCraftTierId = 'standard' | 'elite' | 'mythic';
+export type ForgeCraftTierId = 'standard' | 'elite' | 'mythic' | 'legendary';
+
+export interface ForgeCraftMaterialRequirement {
+  name: string;
+  count: number;
+}
 
 export interface ForgeCraftTierConfig {
   id: ForgeCraftTierId;
@@ -6675,6 +6898,7 @@ export interface ForgeCraftTierConfig {
   goldCost: number;
   oreCost: number;
   crystalCost: number;
+  requiredMaterials: ForgeCraftMaterialRequirement[];
   rarityPool: EquipmentRarityId[];
   bonusAtk: number;
   bonusHp: number;
@@ -6685,38 +6909,76 @@ export const FORGE_CRAFT_TIERS: ForgeCraftTierConfig[] = [
   {
     id: 'standard',
     label: '標準鍛造クラフト',
-    desc: '基本素材で安定作成（D〜B級）',
-    goldCost: 800,
-    oreCost: 1,
+    desc: '鉱脈と蜂・野獣の遺品を鍛え上げる本格基礎鍛造（C〜A級）',
+    goldCost: 1200,
+    oreCost: 3,
     crystalCost: 0,
-    rarityPool: ['D', 'C', 'B'],
-    bonusAtk: 14,
-    bonusHp: 60,
-    expGain: 30,
+    requiredMaterials: [
+      { name: '青銅の鉱脈', count: 3 },
+      { name: '蜂王の硬質毒針', count: 2 },
+      { name: '野獣の極上剛革', count: 2 },
+    ],
+    rarityPool: ['C', 'B', 'A'],
+    bonusAtk: 18,
+    bonusHp: 75,
+    expGain: 38,
   },
   {
     id: 'elite',
     label: '精鋭魔晶クラフト',
-    desc: '星辰の魔晶石を練り込む上位鍛造（A〜SS級）',
-    goldCost: 2400,
-    oreCost: 2,
-    crystalCost: 1,
+    desc: '魔晶石と霊獣の魔導牙を練り込む上位鍛造（A〜SS級）',
+    goldCost: 3500,
+    oreCost: 5,
+    crystalCost: 2,
+    requiredMaterials: [
+      { name: '青銅の鉱脈', count: 5 },
+      { name: '星辰の魔晶石', count: 2 },
+      { name: '蜂王の硬質毒針', count: 3 },
+      { name: '野獣の極上剛革', count: 3 },
+      { name: '霊獣の魔導牙', count: 2 },
+    ],
     rarityPool: ['A', 'S', 'SS'],
-    bonusAtk: 28,
-    bonusHp: 120,
-    expGain: 55,
+    bonusAtk: 34,
+    bonusHp: 150,
+    expGain: 70,
   },
   {
     id: 'mythic',
     label: '神域魂込クラフト',
-    desc: '極上素材を惜しみなく注ぐ最高峰鍛造（S〜SSS級）',
-    goldCost: 5800,
-    oreCost: 3,
-    crystalCost: 2,
+    desc: '黄金ローヤルゼリーと深淵の錬成核を注ぐ熟練鍛造（S〜SSS級）',
+    goldCost: 8500,
+    oreCost: 8,
+    crystalCost: 4,
+    requiredMaterials: [
+      { name: '青銅の鉱脈', count: 8 },
+      { name: '星辰の魔晶石', count: 4 },
+      { name: '黄金ローヤルゼリー', count: 3 },
+      { name: '霊獣の魔導牙', count: 3 },
+      { name: '深淵の錬成核', count: 2 },
+    ],
     rarityPool: ['S', 'SS', 'SSS'],
-    bonusAtk: 45,
-    bonusHp: 210,
-    expGain: 90,
+    bonusAtk: 56,
+    bonusHp: 260,
+    expGain: 120,
+  },
+  {
+    id: 'legendary',
+    label: '神話遺品鍛造クラフト',
+    desc: 'ボス遺品「古龍の紅蓮聖核」と全希少素材を結集する究極鍛造（SS〜レジェンド級）',
+    goldCost: 18000,
+    oreCost: 0,
+    crystalCost: 6,
+    requiredMaterials: [
+      { name: '星辰の魔晶石', count: 6 },
+      { name: '黄金ローヤルゼリー', count: 4 },
+      { name: '霊獣の魔導牙', count: 4 },
+      { name: '深淵の錬成核', count: 4 },
+      { name: '古龍の紅蓮聖核', count: 2 },
+    ],
+    rarityPool: ['SS', 'SSS', 'SSSS', 'SSSSS', 'レジェンド'],
+    bonusAtk: 92,
+    bonusHp: 420,
+    expGain: 210,
   },
 ];
 
@@ -6734,15 +6996,24 @@ export function craftEquipmentByTier(
   message: string;
 } {
   const tier = FORGE_CRAFT_TIERS.find((t) => t.id === tierId) || FORGE_CRAFT_TIERS[0];
-  const ownedOre = materials['青銅の鉱脈'] || 0;
-  const ownedCrystal = materials['星辰の魔晶石'] || 0;
 
-  if (player.gold < tier.goldCost || ownedOre < tier.oreCost || ownedCrystal < tier.crystalCost) {
+  const missingParts: string[] = [];
+  if (player.gold < tier.goldCost) {
+    missingParts.push(`${tier.goldCost.toLocaleString()} G (所持 ${player.gold.toLocaleString()} G)`);
+  }
+  for (const req of tier.requiredMaterials) {
+    const owned = materials[req.name] || 0;
+    if (owned < req.count) {
+      missingParts.push(`${req.name}×${req.count} (所持 ${owned})`);
+    }
+  }
+
+  if (missingParts.length > 0) {
     return {
       success: false,
       updatedPlayer: player,
       updatedMaterials: materials,
-      message: `【${tier.label}】には ${tier.goldCost.toLocaleString()} G・青銅の鉱脈×${tier.oreCost}${tier.crystalCost > 0 ? `・星辰の魔晶石×${tier.crystalCost}` : ''} が必要です。`,
+      message: `【${tier.label}】の素材・資金が不足しています：${missingParts.join(' / ')}`,
     };
   }
 
@@ -6758,11 +7029,10 @@ export function craftEquipmentByTier(
     maxHpBonus: baseItem.maxHpBonus + tier.bonusHp,
   };
 
-  const updatedMaterials: Record<string, number> = {
-    ...materials,
-    '青銅の鉱脈': Math.max(0, ownedOre - tier.oreCost),
-    '星辰の魔晶石': Math.max(0, ownedCrystal - tier.crystalCost),
-  };
+  const updatedMaterials: Record<string, number> = { ...materials };
+  for (const req of tier.requiredMaterials) {
+    updatedMaterials[req.name] = Math.max(0, (updatedMaterials[req.name] || 0) - req.count);
+  }
 
   const afterSpend: PlayerState = {
     ...player,
@@ -8109,8 +8379,16 @@ export function getMaxCraftableCount(
   const curAlchemyLv = player.alchemyLevel || 1;
   const reqAlchemyLv = recipe.unlockAlchemyLv || 1;
   if (curAlchemyLv < reqAlchemyLv) return 0;
-  const have = materials[recipe.requiredMaterial] || 0;
-  return Math.floor(have / Math.max(1, recipe.requiredCount));
+  const requiredList: Array<{ name: string; count: number }> = [
+    { name: recipe.requiredMaterial, count: recipe.requiredCount },
+    ...(recipe.extraMaterials || []),
+  ];
+  let maxCount = Infinity;
+  for (const req of requiredList) {
+    const have = materials[req.name] || 0;
+    maxCount = Math.min(maxCount, Math.floor(have / Math.max(1, req.count)));
+  }
+  return Number.isFinite(maxCount) ? Math.max(0, maxCount) : 0;
 }
 
 export function craftRecipeBatch(
@@ -8190,6 +8468,36 @@ export const MATERIAL_SOURCE_GUIDES: Record<string, MaterialSourceGuide> = {
   'ドラゴンの霜降り肉': {
     sourceLabel: '竜系モンスター・ワールドボス討伐',
     locationName: '北部ドラゴンテリトリー',
+    warpPos: { x: 0, z: -82 },
+  },
+  '蜂王の硬質毒針': {
+    sourceLabel: '蜂系モンスター討伐ドロップ（ミツバチ・キラーホーネット等）',
+    locationName: '始まりの平原（東部花畑・蜂群エリア）',
+    warpPos: { x: 46, z: -28 },
+  },
+  '黄金ローヤルゼリー': {
+    sourceLabel: '上位蜂系ドロップ（ゴールデンバンブルビー・近衛蜂・紅蓮蜂）',
+    locationName: '桜霊林・黄金蜂の生息域',
+    warpPos: { x: 64, z: 40 },
+  },
+  '野獣の極上剛革': {
+    sourceLabel: '動物系モンスター討伐ドロップ（ボア・グリズリー・ポーラーベア等）',
+    locationName: '始まりの平原（西部獣道）',
+    warpPos: { x: -48, z: -28 },
+  },
+  '霊獣の魔導牙': {
+    sourceLabel: '上位動物系ドロップ（黒豹・雷鹿・ツンドラエルク・灼熱猟犬）',
+    locationName: '始まりの平原（雷鹿の丘陵）',
+    warpPos: { x: 76, z: 12 },
+  },
+  '深淵の錬成核': {
+    sourceLabel: '甲虫・サソリ・ゴーレム・武器持ち魔物・迷宮守護者ドロップ',
+    locationName: '紅蓮カルデラ・迷宮深層',
+    warpPos: { x: -130, z: 112 },
+  },
+  '古龍の紅蓮聖核': {
+    sourceLabel: '各種ボス討伐ドロップ（ワールドボス・無限迷宮・レイドボス）',
+    locationName: '北部ボス討伐エリア',
     warpPos: { x: 0, z: -82 },
   },
 };
@@ -8508,6 +8816,36 @@ export function getLandmarkDiscoverySummary(player: PlayerState): {
     totalCount,
     percent: totalCount > 0 ? Math.round((discoveredCount / totalCount) * 100) : 0,
   };
+}
+
+export function isLandmarkDiscovered(player: PlayerState, landmarkId: string): boolean {
+  return (player.discoveredLandmarkIds || []).includes(landmarkId);
+}
+
+export function canWarpToLandmark(
+  player: PlayerState,
+  landmark: WorldLandmarkDefinition
+): { allowed: boolean; reason?: string } {
+  if (!isLandmarkDiscovered(player, landmark.id)) {
+    return {
+      allowed: false,
+      reason: `『${landmark.name}』はまだ未到達のエリアです。現地へ直接移動して発見するとワープが解放されます。`,
+    };
+  }
+  return { allowed: true };
+}
+
+export function canPinLandmark(
+  player: PlayerState,
+  landmark: WorldLandmarkDefinition
+): { allowed: boolean; reason?: string } {
+  if (!isLandmarkDiscovered(player, landmark.id)) {
+    return {
+      allowed: false,
+      reason: `『${landmark.name}』はまだ未到達のエリアです。現地へ直接移動して発見するとピン設定が解放されます。`,
+    };
+  }
+  return { allowed: true };
 }
 
 // ============================================================================

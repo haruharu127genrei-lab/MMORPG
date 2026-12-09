@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { EnemyCombatArchetype, LabyrinthFloorLayout } from './rules';
+import { EXPANDED_MONSTER_MAP, isExpandedMonsterArchetype } from './expandedMonsters';
 
 export function createGroundTexture(): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
@@ -803,6 +804,9 @@ function getMonsterAssetCache(archetype: EnemyCombatArchetype): MonsterAssetCach
   const isSanta = archetype === 'santa_boss';
   const isNamahage = archetype === 'namahage_boss';
   const isBoss = archetype === 'boss' || isRaid || isSanta || isNamahage;
+  const expandedSpec = isExpandedMonsterArchetype(archetype)
+    ? EXPANDED_MONSTER_MAP[archetype]
+    : undefined;
   const scale = isRaid
     ? 4.1
     : isNamahage
@@ -811,6 +815,8 @@ function getMonsterAssetCache(archetype: EnemyCombatArchetype): MonsterAssetCach
     ? 2.85
     : isBoss
     ? 3.2
+    : expandedSpec
+    ? expandedSpec.scale
     : archetype === 'golem' || archetype === 'magma_golem' || archetype === 'snow_yeti'
     ? 1.52
     : archetype === 'orc_halberdier' || archetype === 'frost_knight_lance' || archetype === 'crystal_wyrm'
@@ -836,12 +842,17 @@ function getMonsterAssetCache(archetype: EnemyCombatArchetype): MonsterAssetCach
     dark_mage_staff: [0x1e1b4b, 0x450a0a, 0xf43f5e],
     frost_knight_lance: [0xcbd5e1, 0x0c4a6e, 0x38bdf8],
   };
-  const [primaryHex, secondaryHex, accentHex] = paletteMap[archetype] || paletteMap.goblin;
+  const [primaryHex, secondaryHex, accentHex] =
+    expandedSpec?.palette || paletteMap[archetype] || paletteMap.goblin;
 
-  const isArmored = archetype === 'frost_knight_lance' || archetype === 'skeleton_swordsman';
+  const isArmored =
+    archetype === 'frost_knight_lance' ||
+    archetype === 'skeleton_swordsman' ||
+    archetype === 'obsidian_scorpion' ||
+    archetype === 'royal_guard_bee';
   const isCloth = archetype === 'mage' || archetype === 'dark_mage_staff' || archetype === 'santa_boss';
-  const isCrystal = archetype === 'crystal_wyrm';
-  const isStone = archetype === 'golem' || archetype === 'magma_golem';
+  const isCrystal = archetype === 'crystal_wyrm' || archetype === 'crystal_beetle' || archetype === 'frost_bee';
+  const isStone = archetype === 'golem' || archetype === 'magma_golem' || archetype === 'moss_tortoise';
 
   const bodyMat: THREE.Material = isCrystal
     ? new THREE.MeshPhysicalMaterial({
@@ -1972,6 +1983,394 @@ export function createMonsterModel(
     pailHandle.position.y = 0.58;
     pailGroup.add(pailBody, pailHoop, pailHandle);
     group.add(pailGroup);
+  } else if (isExpandedMonsterArchetype(archetype)) {
+    const spec = EXPANDED_MONSTER_MAP[archetype];
+    const s = spec.scale;
+    const eyeMat = _sharedGoblinEyeMat!;
+    const fangMat = _sharedFangMat!;
+    const wingTranslucentMat = new THREE.MeshStandardMaterial({
+      color: 0xe0f2fe,
+      emissive: spec.palette[2],
+      emissiveIntensity: 0.25,
+      transparent: true,
+      opacity: 0.62,
+      roughness: 0.18,
+      metalness: 0.12,
+      side: THREE.DoubleSide,
+    });
+
+    if (spec.bodyKind === 'bee') {
+      // === BEE / WASP COMPOSITE MODEL (Hovering thorax, striped abdomen, sharp stinger, compound eyes, antennae, translucent buzzing wings) ===
+      const hoverY = 1.45 * s;
+      const thorax = new THREE.Mesh(new THREE.SphereGeometry(0.42 * s, 14, 12), assets.bodyMat);
+      thorax.scale.set(0.95, 0.9, 1.15);
+      thorax.position.set(0, hoverY, 0.18 * s);
+
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.32 * s, 12, 10), assets.secondaryMat);
+      head.position.set(0, hoverY + 0.04 * s, 0.68 * s);
+
+      const abdomen = new THREE.Mesh(new THREE.SphereGeometry(0.5 * s, 14, 12), assets.bodyMat);
+      abdomen.scale.set(0.86, 0.84, 1.55);
+      abdomen.position.set(0, hoverY - 0.14 * s, -0.62 * s);
+      abdomen.rotation.x = -0.22;
+
+      // Iconic bee/wasp stripes wrapping abdomen
+      for (const zOff of [-0.34, -0.64, -0.94]) {
+        const stripe = new THREE.Mesh(
+          new THREE.TorusGeometry(0.39 * s * (zOff === -0.94 ? 0.72 : 1), 0.075 * s, 8, 16),
+          assets.secondaryMat
+        );
+        stripe.position.set(0, hoverY - 0.12 * s + (zOff + 0.64) * 0.16 * s, zOff * s);
+        group.add(stripe);
+      }
+
+      // Sharp venomous stinger
+      const stinger = new THREE.Mesh(new THREE.ConeGeometry(0.11 * s, 0.56 * s, 8), assets.accentMat);
+      stinger.rotation.x = -Math.PI / 2 - 0.25;
+      stinger.position.set(0, hoverY - 0.26 * s, -1.42 * s);
+
+      // Compound eyes + curved antennae + mandibles
+      for (const sx of [-1, 1]) {
+        const eye = new THREE.Mesh(new THREE.SphereGeometry(0.12 * s, 10, 8), assets.accentMat);
+        eye.scale.set(0.8, 1.35, 0.9);
+        eye.position.set(sx * 0.2 * s, hoverY + 0.08 * s, 0.88 * s);
+        const antenna = new THREE.Mesh(new THREE.CylinderGeometry(0.025 * s, 0.025 * s, 0.42 * s, 6), assets.secondaryMat);
+        antenna.position.set(sx * 0.14 * s, hoverY + 0.34 * s, 0.86 * s);
+        antenna.rotation.x = 0.55;
+        antenna.rotation.z = -sx * 0.35;
+        group.add(eye, antenna);
+      }
+
+      // 6 tucked insect legs
+      for (const sx of [-1, 1]) {
+        for (const lz of [-0.08, 0.18, 0.42]) {
+          const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.03 * s, 0.02 * s, 0.42 * s, 6), assets.secondaryMat);
+          leg.position.set(sx * 0.3 * s, hoverY - 0.36 * s, lz * s);
+          leg.rotation.z = sx * 0.45;
+          group.add(leg);
+        }
+      }
+
+      // Royal crown crest for royal_guard_bee
+      if (archetype === 'royal_guard_bee') {
+        const crown = new THREE.Mesh(new THREE.ConeGeometry(0.22 * s, 0.36 * s, 6), assets.accentMat);
+        crown.position.set(0, hoverY + 0.42 * s, 0.66 * s);
+        group.add(crown);
+      }
+
+      // Translucent buzzing double wings
+      wingGroup = new THREE.Group();
+      wingGroup.position.set(0, hoverY + 0.32 * s, 0.12 * s);
+      for (const sx of [-1, 1]) {
+        const foreWing = new THREE.Mesh(new THREE.SphereGeometry(0.46 * s, 10, 8), wingTranslucentMat);
+        foreWing.scale.set(1.65, 0.07, 0.62);
+        foreWing.position.set(sx * 0.68 * s, 0.18 * s, 0.08 * s);
+        foreWing.rotation.z = sx * 0.35;
+        foreWing.rotation.y = -sx * 0.22;
+        const hindWing = new THREE.Mesh(new THREE.SphereGeometry(0.32 * s, 8, 6), wingTranslucentMat);
+        hindWing.scale.set(1.35, 0.06, 0.52);
+        hindWing.position.set(sx * 0.5 * s, 0.08 * s, -0.22 * s);
+        hindWing.rotation.z = sx * 0.24;
+        wingGroup.add(foreWing, hindWing);
+      }
+
+      group.add(thorax, head, abdomen, stinger, wingGroup);
+    } else if (spec.bodyKind === 'bird') {
+      // === AVIAN / HAWK / OWL / CRANE COMPOSITE MODEL ===
+      const hoverY = 1.65 * s;
+      const torso = new THREE.Mesh(new THREE.SphereGeometry(0.42 * s, 12, 10), assets.bodyMat);
+      torso.scale.set(0.82, 0.85, 1.48);
+      torso.position.set(0, hoverY, 0);
+
+      const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.15 * s, 0.22 * s, 0.45 * s, 8), assets.bodyMat);
+      neck.position.set(0, hoverY + 0.28 * s, 0.48 * s);
+      neck.rotation.x = 0.45;
+
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.26 * s, 10, 10), assets.bodyMat);
+      head.position.set(0, hoverY + 0.46 * s, 0.68 * s);
+
+      const beak = new THREE.Mesh(new THREE.ConeGeometry(0.1 * s, 0.38 * s, 6), assets.accentMat);
+      beak.rotation.x = Math.PI / 2 + 0.18;
+      beak.position.set(0, hoverY + 0.42 * s, 0.98 * s);
+
+      const tailFan = new THREE.Mesh(new THREE.BoxGeometry(0.62 * s, 0.08 * s, 0.72 * s), assets.secondaryMat);
+      tailFan.position.set(0, hoverY - 0.06 * s, -0.82 * s);
+      tailFan.rotation.x = -0.18;
+
+      for (const sx of [-1, 1]) {
+        const eye = new THREE.Mesh(new THREE.SphereGeometry(0.065 * s, 8, 6), eyeMat);
+        eye.position.set(sx * 0.16 * s, hoverY + 0.5 * s, 0.84 * s);
+        const talon = new THREE.Mesh(new THREE.CylinderGeometry(0.04 * s, 0.06 * s, 0.42 * s, 6), assets.accentMat);
+        talon.position.set(sx * 0.2 * s, hoverY - 0.42 * s, 0.06 * s);
+        group.add(eye, talon);
+      }
+
+      wingGroup = new THREE.Group();
+      wingGroup.position.set(0, hoverY + 0.12 * s, 0.05 * s);
+      for (const sx of [-1, 1]) {
+        const wingInner = new THREE.Mesh(new THREE.BoxGeometry(0.92 * s, 0.08 * s, 0.56 * s), assets.bodyMat);
+        wingInner.position.set(sx * 0.65 * s, 0.08 * s, 0);
+        wingInner.rotation.z = sx * 0.18;
+        const wingOuter = new THREE.Mesh(new THREE.BoxGeometry(0.82 * s, 0.06 * s, 0.42 * s), assets.secondaryMat);
+        wingOuter.position.set(sx * 1.38 * s, 0.14 * s, -0.08 * s);
+        wingOuter.rotation.z = sx * 0.08;
+        wingGroup.add(wingInner, wingOuter);
+      }
+      group.add(torso, neck, head, beak, tailFan, wingGroup);
+    } else if (spec.bodyKind === 'bear') {
+      // === BEAR (FOREST GRIZZLY / POLAR BEAR) COMPOSITE MODEL ===
+      const torso = new THREE.Mesh(new THREE.SphereGeometry(0.68 * s, 14, 12), assets.bodyMat);
+      torso.scale.set(1.05, 0.92, 1.38);
+      torso.position.set(0, 1.02 * s, 0);
+
+      const shoulderHump = new THREE.Mesh(new THREE.SphereGeometry(0.54 * s, 12, 10), assets.secondaryMat);
+      shoulderHump.position.set(0, 1.34 * s, 0.36 * s);
+
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.42 * s, 12, 10), assets.bodyMat);
+      head.position.set(0, 1.28 * s, 0.96 * s);
+      const snout = new THREE.Mesh(new THREE.BoxGeometry(0.32 * s, 0.26 * s, 0.36 * s), assets.secondaryMat);
+      snout.position.set(0, 1.18 * s, 1.34 * s);
+
+      for (const sx of [-1, 1]) {
+        const ear = new THREE.Mesh(new THREE.SphereGeometry(0.13 * s, 8, 8), assets.secondaryMat);
+        ear.position.set(sx * 0.3 * s, 1.62 * s, 0.9 * s);
+        const eye = new THREE.Mesh(new THREE.SphereGeometry(0.065 * s, 8, 6), assets.accentMat);
+        eye.position.set(sx * 0.18 * s, 1.36 * s, 1.3 * s);
+        for (const lz of [-0.52, 0.56]) {
+          const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.22 * s, 0.2 * s, 0.88 * s, 8), assets.bodyMat);
+          leg.position.set(sx * 0.44 * s, 0.44 * s, lz * s);
+          const paw = new THREE.Mesh(new THREE.BoxGeometry(0.32 * s, 0.14 * s, 0.38 * s), assets.secondaryMat);
+          paw.position.set(sx * 0.44 * s, 0.07 * s, (lz + 0.08) * s);
+          group.add(leg, paw);
+        }
+        group.add(ear, eye);
+      }
+      group.add(torso, shoulderHump, head, snout);
+    } else if (spec.bodyKind === 'serpent') {
+      // === SERPENT / LAVA SALAMANDER COMPOSITE MODEL ===
+      for (let seg = 0; seg < 6; seg++) {
+        const radius = (0.34 - seg * 0.036) * s;
+        const bodySeg = new THREE.Mesh(
+          new THREE.SphereGeometry(Math.max(0.12 * s, radius), 10, 8),
+          seg % 2 === 0 ? assets.bodyMat : assets.secondaryMat
+        );
+        const xWave = Math.sin(seg * 0.95) * 0.28 * s;
+        bodySeg.position.set(xWave, 0.34 * s + (seg === 0 ? 0.32 * s : 0), (0.85 - seg * 0.44) * s);
+        group.add(bodySeg);
+      }
+      const head = new THREE.Mesh(new THREE.ConeGeometry(0.32 * s, 0.78 * s, 6), assets.bodyMat);
+      head.rotation.x = Math.PI / 2;
+      head.position.set(0, 0.72 * s, 1.24 * s);
+      for (const sx of [-1, 1]) {
+        const eye = new THREE.Mesh(new THREE.SphereGeometry(0.07 * s, 8, 6), assets.accentMat);
+        eye.position.set(sx * 0.18 * s, 0.84 * s, 1.22 * s);
+        const crest = new THREE.Mesh(new THREE.ConeGeometry(0.06 * s, 0.32 * s, 5), assets.accentMat);
+        crest.position.set(sx * 0.16 * s, 0.98 * s, 0.96 * s);
+        crest.rotation.x = -0.5;
+        group.add(eye, crest);
+      }
+      if (archetype === 'lava_salamander') {
+        for (const sx of [-1, 1]) {
+          for (const lz of [-0.35, 0.45]) {
+            const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.11 * s, 0.12 * s, 0.42 * s, 6), assets.secondaryMat);
+            leg.position.set(sx * 0.45 * s, 0.2 * s, lz * s);
+            leg.rotation.z = sx * 0.45;
+            group.add(leg);
+          }
+        }
+      }
+      group.add(head);
+    } else if (spec.bodyKind === 'tortoise') {
+      // === MOSS TORTOISE COMPOSITE MODEL ===
+      const shell = new THREE.Mesh(
+        new THREE.SphereGeometry(0.76 * s, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.58),
+        assets.bodyMat
+      );
+      shell.scale.set(1.02, 0.82, 1.22);
+      shell.position.set(0, 0.36 * s, 0);
+      const plastron = new THREE.Mesh(new THREE.CylinderGeometry(0.72 * s, 0.68 * s, 0.22 * s, 10), assets.secondaryMat);
+      plastron.position.set(0, 0.3 * s, 0);
+      const mossCrest = new THREE.Mesh(new THREE.DodecahedronGeometry(0.32 * s, 0), assets.accentMat);
+      mossCrest.position.set(0, 0.94 * s, -0.08 * s);
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.28 * s, 10, 8), assets.secondaryMat);
+      head.position.set(0, 0.46 * s, 0.98 * s);
+      for (const sx of [-1, 1]) {
+        const eye = new THREE.Mesh(new THREE.SphereGeometry(0.06 * s, 8, 6), eyeMat);
+        eye.position.set(sx * 0.16 * s, 0.54 * s, 1.18 * s);
+        for (const lz of [-0.48, 0.48]) {
+          const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.17 * s, 0.2 * s, 0.42 * s, 8), assets.secondaryMat);
+          leg.position.set(sx * 0.58 * s, 0.21 * s, lz * s);
+          group.add(leg);
+        }
+        group.add(eye);
+      }
+      group.add(shell, plastron, mossCrest, head);
+    } else if (spec.bodyKind === 'beetle') {
+      // === CRYSTAL BEETLE COMPOSITE MODEL ===
+      const carapace = new THREE.Mesh(new THREE.SphereGeometry(0.62 * s, 12, 10), assets.bodyMat);
+      carapace.scale.set(0.95, 0.72, 1.38);
+      carapace.position.set(0, 0.68 * s, -0.05 * s);
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.36 * s, 10, 8), assets.secondaryMat);
+      head.position.set(0, 0.58 * s, 0.78 * s);
+      const rhinoHorn = new THREE.Mesh(new THREE.ConeGeometry(0.13 * s, 0.92 * s, 6), assets.accentMat);
+      rhinoHorn.position.set(0, 0.92 * s, 1.18 * s);
+      rhinoHorn.rotation.x = 0.62;
+      for (const sx of [-1, 1]) {
+        const crystalRidge = new THREE.Mesh(new THREE.OctahedronGeometry(0.2 * s, 0), assets.accentMat);
+        crystalRidge.position.set(sx * 0.34 * s, 0.98 * s, -0.1 * s);
+        group.add(crystalRidge);
+        for (const lz of [-0.45, 0.05, 0.5]) {
+          const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.055 * s, 0.04 * s, 0.56 * s, 6), assets.secondaryMat);
+          leg.position.set(sx * 0.58 * s, 0.28 * s, lz * s);
+          leg.rotation.z = sx * 0.42;
+          group.add(leg);
+        }
+      }
+      group.add(carapace, head, rhinoHorn);
+    } else if (spec.bodyKind === 'mantis') {
+      // === GALE MANTIS COMPOSITE MODEL ===
+      const abdomen = new THREE.Mesh(new THREE.SphereGeometry(0.34 * s, 10, 8), assets.bodyMat);
+      abdomen.scale.set(0.75, 0.8, 1.75);
+      abdomen.position.set(0, 0.68 * s, -0.45 * s);
+      const thorax = new THREE.Mesh(new THREE.CylinderGeometry(0.14 * s, 0.18 * s, 0.95 * s, 8), assets.bodyMat);
+      thorax.position.set(0, 1.24 * s, 0.24 * s);
+      thorax.rotation.x = 0.34;
+      const head = new THREE.Mesh(new THREE.ConeGeometry(0.26 * s, 0.34 * s, 3), assets.bodyMat);
+      head.rotation.x = Math.PI;
+      head.position.set(0, 1.72 * s, 0.48 * s);
+      for (const sx of [-1, 1]) {
+        const eye = new THREE.Mesh(new THREE.SphereGeometry(0.09 * s, 8, 6), assets.accentMat);
+        eye.position.set(sx * 0.18 * s, 1.78 * s, 0.58 * s);
+        // Twin giant scythe arms
+        const upperArm = new THREE.Mesh(new THREE.BoxGeometry(0.1 * s, 0.56 * s, 0.14 * s), assets.secondaryMat);
+        upperArm.position.set(sx * 0.34 * s, 1.38 * s, 0.52 * s);
+        upperArm.rotation.x = 0.6;
+        const scytheBlade = new THREE.Mesh(new THREE.ConeGeometry(0.14 * s, 0.92 * s, 4), assets.accentMat);
+        scytheBlade.position.set(sx * 0.44 * s, 1.15 * s, 0.96 * s);
+        scytheBlade.rotation.x = Math.PI / 2 + 0.55;
+        group.add(eye, upperArm, scytheBlade);
+        for (const lz of [-0.42, 0.08]) {
+          const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.045 * s, 0.03 * s, 0.82 * s, 6), assets.secondaryMat);
+          leg.position.set(sx * 0.42 * s, 0.38 * s, lz * s);
+          leg.rotation.z = sx * 0.32;
+          group.add(leg);
+        }
+      }
+      group.add(abdomen, thorax, head);
+    } else if (spec.bodyKind === 'scorpion') {
+      // === OBSIDIAN SCORPION COMPOSITE MODEL ===
+      const body = new THREE.Mesh(new THREE.BoxGeometry(0.76 * s, 0.36 * s, 1.12 * s), assets.bodyMat);
+      body.position.set(0, 0.46 * s, 0);
+      // Segmented overarching venomous tail
+      const tailPoints = [
+        [0, 0.62, -0.66],
+        [0, 0.98, -0.84],
+        [0, 1.38, -0.72],
+        [0, 1.62, -0.34],
+        [0, 1.56, 0.08],
+      ];
+      for (const [tx, ty, tz] of tailPoints) {
+        const seg = new THREE.Mesh(new THREE.SphereGeometry(0.17 * s, 8, 8), assets.secondaryMat);
+        seg.position.set(tx * s, ty * s, tz * s);
+        group.add(seg);
+      }
+      const tailStinger = new THREE.Mesh(new THREE.ConeGeometry(0.11 * s, 0.48 * s, 6), assets.accentMat);
+      tailStinger.position.set(0, 1.44 * s, 0.34 * s);
+      tailStinger.rotation.x = Math.PI / 2 + 0.4;
+
+      for (const sx of [-1, 1]) {
+        // Giant front pincers
+        const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.09 * s, 0.09 * s, 0.65 * s, 6), assets.bodyMat);
+        arm.rotation.x = Math.PI / 2;
+        arm.position.set(sx * 0.46 * s, 0.48 * s, 0.78 * s);
+        const pincer = new THREE.Mesh(new THREE.OctahedronGeometry(0.24 * s, 0), assets.accentMat);
+        pincer.scale.set(0.85, 0.55, 1.35);
+        pincer.position.set(sx * 0.52 * s, 0.5 * s, 1.18 * s);
+        group.add(arm, pincer);
+        for (const lz of [-0.36, 0.0, 0.36]) {
+          const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.05 * s, 0.035 * s, 0.52 * s, 6), assets.secondaryMat);
+          leg.position.set(sx * 0.52 * s, 0.24 * s, lz * s);
+          leg.rotation.z = sx * 0.48;
+          group.add(leg);
+        }
+      }
+      group.add(body, tailStinger);
+    } else {
+      // === QUADRUPED ANIMAL (BOAR / PANTHER / STAG / ELK / EMBER HOUND / STARLIGHT RAM) ===
+      const isDeer = archetype === 'thunder_stag' || archetype === 'tundra_elk';
+      const isBoar = archetype === 'wild_boar';
+      const isRam = archetype === 'starlight_ram';
+      const bodyY = (isDeer ? 1.1 : 0.84) * s;
+
+      const torso = new THREE.Mesh(new THREE.SphereGeometry(0.52 * s, 12, 10), assets.bodyMat);
+      torso.scale.set(0.88, isBoar ? 0.96 : 0.78, 1.48);
+      torso.position.set(0, bodyY, 0);
+
+      const neck = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.2 * s, 0.28 * s, (isDeer ? 0.68 : 0.42) * s, 8),
+        assets.secondaryMat
+      );
+      neck.position.set(0, bodyY + (isDeer ? 0.42 : 0.18) * s, 0.64 * s);
+      neck.rotation.x = isDeer ? 0.28 : 0.55;
+
+      const headY = bodyY + (isDeer ? 0.74 : 0.26) * s;
+      const headZ = (isDeer ? 0.86 : 0.92) * s;
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.32 * s, 10, 10), assets.bodyMat);
+      head.position.set(0, headY, headZ);
+      const snout = new THREE.Mesh(new THREE.BoxGeometry(0.24 * s, 0.2 * s, 0.38 * s), assets.secondaryMat);
+      snout.position.set(0, headY - 0.06 * s, headZ + 0.32 * s);
+
+      const tail = new THREE.Mesh(new THREE.ConeGeometry(0.1 * s, 0.58 * s, 6), assets.secondaryMat);
+      tail.position.set(0, bodyY + 0.08 * s, -0.84 * s);
+      tail.rotation.x = -0.75;
+
+      const legH = (isDeer ? 0.96 : 0.68) * s;
+      for (const sx of [-1, 1]) {
+        const eye = new THREE.Mesh(new THREE.SphereGeometry(0.06 * s, 8, 6), assets.accentMat);
+        eye.position.set(sx * 0.18 * s, headY + 0.06 * s, headZ + 0.24 * s);
+        const ear = new THREE.Mesh(new THREE.ConeGeometry(0.09 * s, 0.28 * s, 5), assets.secondaryMat);
+        ear.position.set(sx * 0.22 * s, headY + 0.24 * s, headZ - 0.05 * s);
+        ear.rotation.z = -sx * 0.35;
+        group.add(eye, ear);
+
+        // Species-specific horns / tusks / antlers
+        if (isBoar) {
+          const tusk = new THREE.Mesh(new THREE.ConeGeometry(0.065 * s, 0.42 * s, 6), fangMat);
+          tusk.position.set(sx * 0.18 * s, headY - 0.02 * s, headZ + 0.46 * s);
+          tusk.rotation.z = -sx * 0.4;
+          tusk.rotation.x = 0.45;
+          group.add(tusk);
+        } else if (isDeer) {
+          const antlerMain = new THREE.Mesh(new THREE.CylinderGeometry(0.04 * s, 0.06 * s, 0.78 * s, 6), assets.accentMat);
+          antlerMain.position.set(sx * 0.24 * s, headY + 0.56 * s, headZ - 0.02 * s);
+          antlerMain.rotation.z = -sx * 0.42;
+          const antlerBranch = new THREE.Mesh(new THREE.ConeGeometry(0.045 * s, 0.42 * s, 5), assets.accentMat);
+          antlerBranch.position.set(sx * 0.44 * s, headY + 0.72 * s, headZ + 0.12 * s);
+          antlerBranch.rotation.z = -sx * 0.15;
+          group.add(antlerMain, antlerBranch);
+        } else if (isRam) {
+          const ramHorn = new THREE.Mesh(new THREE.TorusGeometry(0.24 * s, 0.075 * s, 8, 12, Math.PI * 1.45), assets.accentMat);
+          ramHorn.position.set(sx * 0.32 * s, headY + 0.16 * s, headZ - 0.04 * s);
+          ramHorn.rotation.y = Math.PI / 2;
+          group.add(ramHorn);
+        }
+
+        for (const lz of [-0.52, 0.5]) {
+          const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.11 * s, 0.09 * s, legH, 8), assets.secondaryMat);
+          leg.position.set(sx * 0.32 * s, legH * 0.5, lz * s);
+          group.add(leg);
+        }
+      }
+
+      if (archetype === 'ember_hound') {
+        const flameMane = new THREE.Mesh(new THREE.ConeGeometry(0.42 * s, 0.58 * s, 8), assets.accentMat);
+        flameMane.position.set(0, bodyY + 0.42 * s, 0.5 * s);
+        flameMane.rotation.x = -0.35;
+        group.add(flameMane);
+      }
+
+      group.add(torso, neck, head, snout, tail);
+    }
   }
 
   return { group, telegraphRing, hornMesh, wingGroup };

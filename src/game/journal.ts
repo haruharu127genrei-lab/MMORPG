@@ -1,4 +1,9 @@
 import monstersData from './data/monsters.json';
+import {
+  AUTHENTIC_CRAFTING_MATERIALS,
+  EXPANDED_MONSTER_SPECS,
+  type ExpandedMonsterArchetype,
+} from './expandedMonsters';
 
 export type MonsterArchetype =
   | 'goblin'
@@ -19,7 +24,8 @@ export type MonsterArchetype =
   | 'dark_mage_staff'
   | 'frost_knight_lance'
   | 'santa_boss'
-  | 'namahage_boss';
+  | 'namahage_boss'
+  | ExpandedMonsterArchetype;
 
 export type ItemCategory = 'material' | 'craft' | 'fish' | 'treasure';
 
@@ -286,8 +292,83 @@ export const JOURNAL_STORAGE_KEY = 'aetheria_adventure_journal_v1';
 const MAX_PAST_RUNS = 20;
 const MAX_TIMELINE_ENTRIES = 60;
 
-export const MONSTER_CATALOG: MonsterCatalogEntry[] =
-  monstersData.catalog as MonsterCatalogEntry[];
+const EXPANDED_MONSTER_CATALOG_ENTRIES: MonsterCatalogEntry[] = EXPANDED_MONSTER_SPECS.map((spec) => {
+  const mappedElements: MonsterElementType[] = spec.weaknessElements.map((el) =>
+    el === 'light' ? 'holy' : el === 'dark' ? 'astral' : el
+  );
+  const mappedAttackTypes: MonsterAttackType[] = spec.effectiveAttackTypes.map((at) =>
+    at === 'strike' ? 'impact' : at
+  );
+  const weakLabel = mappedElements
+    .map((el) => MONSTER_ELEMENT_META[el]?.label || el)
+    .join('・');
+  const primaryType: MonsterAttackType = mappedAttackTypes[0] || 'slash';
+  const secondaryType: MonsterAttackType = mappedAttackTypes[1] || 'impact';
+
+  const partBreakTargets: MonsterPartBreakTarget[] =
+    spec.bodyKind === 'bee'
+      ? [
+          {
+            partName: '毒針・腹部針',
+            condition: '連続攻撃で体幹を崩す',
+            effectiveType: primaryType,
+            effect: `毒針攻撃の威力を低下させ、${spec.craftingMaterialName}の獲得効率を上げる`,
+          },
+          {
+            partName: '高速透羽',
+            condition: '弱点属性または打撃で撃墜',
+            effectiveType: secondaryType,
+            effect: '飛行回避を一時停止させて追撃チャンスを作る',
+          },
+        ]
+      : spec.bodyKind === 'bird'
+      ? [
+          {
+            partName: '大翼・風切羽',
+            condition: '急降下の隙に連撃を叩き込む',
+            effectiveType: primaryType,
+            effect: '滑空速度を落とし、地上戦へ引きずり下ろす',
+          },
+        ]
+      : spec.bodyKind === 'tortoise' || spec.bodyKind === 'beetle' || spec.bodyKind === 'scorpion'
+      ? [
+          {
+            partName: spec.bodyKind === 'scorpion' ? '毒尾・黒曜鋏' : '硬質甲殻',
+            condition: '打撃・属性奥義で装甲を粉砕',
+            effectiveType: primaryType,
+            effect: '防御耐性を下げ、希少クラフト素材の入手チャンスを高める',
+          },
+        ]
+      : [
+          {
+            partName: spec.bodyKind === 'serpent' ? '毒牙・魔導鱗' : spec.bodyKind === 'mantis' ? '双鎌腕' : '剛爪・角牙',
+            condition: '突進後の硬直へ集中攻撃',
+            effectiveType: primaryType,
+            effect: `【${spec.signatureSkill}】の威力を弱体化させ、素材ドロップを促す`,
+          },
+        ];
+
+  return {
+    archetype: spec.archetype,
+    name: spec.name,
+    category: spec.category === 'labyrinth' ? 'dungeon' : 'field',
+    rank: spec.threatLevel >= 4 ? '精鋭' : spec.threatLevel === 3 ? '強敵' : '一般',
+    habitat: spec.habitat,
+    baseHp: Math.round(140 + spec.threatLevel * 75 * spec.scale),
+    weakness: weakLabel || '斬撃・魔法',
+    weaknessElements: mappedElements,
+    effectiveAttackTypes: mappedAttackTypes,
+    partBreakTargets,
+    summary: spec.description,
+    tactics: `得意技【${spec.signatureSkill}】の予兆を見極めて回避し、弱点属性（${weakLabel}）で押し切ろう。`,
+    drops: `${spec.dropName} / ${spec.craftingMaterialName}`,
+  };
+});
+
+export const MONSTER_CATALOG: MonsterCatalogEntry[] = [
+  ...(monstersData.catalog as MonsterCatalogEntry[]),
+  ...EXPANDED_MONSTER_CATALOG_ENTRIES,
+];
 
 export const ITEM_CATALOG: ItemCatalogEntry[] = [
   // Materials (4)
@@ -555,6 +636,22 @@ export const ITEM_CATALOG: ItemCatalogEntry[] = [
     source: '【1月限定ボス】荒ぶる来訪神・大鬼なまはげ',
     description: '1月限定の来訪神なまはげが遺した迫力満点の赤鬼面。厄除けの縁起物として超高値で取引される。',
   },
+  ...AUTHENTIC_CRAFTING_MATERIALS.map((mat) => ({
+    id: mat.id,
+    name: mat.name,
+    category: 'material' as const,
+    rarity: mat.rarity,
+    source: mat.sourceHint,
+    description: mat.description,
+  })),
+  ...EXPANDED_MONSTER_SPECS.map((spec) => ({
+    id: spec.dropItemId,
+    name: spec.dropName,
+    category: 'material' as const,
+    rarity: spec.dropRarity,
+    source: `${spec.name} (${spec.habitat})`,
+    description: spec.dropDescription,
+  })),
 ];
 
 const ITEM_NAME_TO_ID: Record<string, string> = {};
@@ -593,6 +690,11 @@ export function resolveMonsterArchetypeFromName(name: string): MonsterArchetype 
   if (name.includes('オーク槍兵')) return 'orc_halberdier';
   if (name.includes('暗黒魔導士')) return 'dark_mage_staff';
   if (name.includes('氷騎士ランサー')) return 'frost_knight_lance';
+  for (const spec of EXPANDED_MONSTER_SPECS) {
+    if (spec.nameKeywords.some((kw) => name.includes(kw)) || name.includes(spec.name)) {
+      return spec.archetype;
+    }
+  }
   if (name.includes('ゴーレム')) return 'golem';
   if (name.includes('メイジ')) return 'mage';
   return 'goblin';
@@ -615,27 +717,10 @@ function emptyMonsterRecord(): MonsterJournalRecord {
 export function createInitialJournalState(nowIso?: string): AdventureJournalState {
   const timestamp = nowIso ?? formatJournalTimestamp();
 
-  const monsters: Record<MonsterArchetype, MonsterJournalRecord> = {
-    goblin: emptyMonsterRecord(),
-    mage: emptyMonsterRecord(),
-    golem: emptyMonsterRecord(),
-    labyrinth_guardian: emptyMonsterRecord(),
-    infinite_boss: emptyMonsterRecord(),
-    boss: emptyMonsterRecord(),
-    raid_boss: emptyMonsterRecord(),
-    frost_wolf: emptyMonsterRecord(),
-    magma_golem: emptyMonsterRecord(),
-    sakura_kitsune: emptyMonsterRecord(),
-    crystal_wyrm: emptyMonsterRecord(),
-    snow_yeti: emptyMonsterRecord(),
-    skeleton_swordsman: emptyMonsterRecord(),
-    goblin_axeman: emptyMonsterRecord(),
-    orc_halberdier: emptyMonsterRecord(),
-    dark_mage_staff: emptyMonsterRecord(),
-    frost_knight_lance: emptyMonsterRecord(),
-    santa_boss: emptyMonsterRecord(),
-    namahage_boss: emptyMonsterRecord(),
-  };
+  const monsters = {} as Record<MonsterArchetype, MonsterJournalRecord>;
+  for (const entry of MONSTER_CATALOG) {
+    monsters[entry.archetype] = emptyMonsterRecord();
+  }
 
   const items: Record<string, ItemJournalRecord> = {};
   for (const item of ITEM_CATALOG) {

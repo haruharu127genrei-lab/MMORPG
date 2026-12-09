@@ -1,5 +1,16 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
+  AuctionListing,
+  buyoutAuctionListing,
+  cancelAuctionListing,
+  cancelPlayerTradeListing,
+  createEquipmentAuctionListing,
+  createInitialAuctionListings,
+  createMaterialAuctionListing,
+  placeAuctionBid,
+  settleAuctionListing,
+} from './game/tradeAndAuction';
+import {
   INITIAL_PLAYER_STATE,
   createInitialPlayerState,
   PlayerState,
@@ -164,6 +175,8 @@ import {
   CoopQuickStamp,
   WorldLandmarkDefinition,
   checkLandmarkDiscovery,
+  canWarpToLandmark,
+  canPinLandmark,
   DailyMissionKind,
   getLocalDateKey,
   getDailyMissionsForDate,
@@ -225,6 +238,11 @@ import { HiddenAdminConsoleModal } from './components/HiddenAdminConsoleModal';
 import { LoginBonusModal } from './components/LoginBonusModal';
 import { PresentBoxModal } from './components/PresentBoxModal';
 import {
+  NoticesModal,
+  loadReadNoticeIds,
+  saveReadNoticeIds,
+} from './components/NoticesModal';
+import {
   DailyRouletteSlot,
   ServerCompensationRecord,
   canSpinDailyLoginRoulette,
@@ -251,6 +269,7 @@ import {
 import {
   BILLING_CATALOG,
   BillingOrderRecord,
+  OperatorNotice,
   applyBillingRewardsToPlayer,
   applyVipRewardBonus,
   getBillingProductById,
@@ -457,6 +476,9 @@ export default function App() {
   const [calamityBossModalOpen, setCalamityBossModalOpen] = useState(false);
   const [loginBonusModalOpen, setLoginBonusModalOpen] = useState(false);
   const [presentBoxModalOpen, setPresentBoxModalOpen] = useState(false);
+  const [noticesModalOpen, setNoticesModalOpen] = useState(false);
+  const [opsNotices, setOpsNotices] = useState<OperatorNotice[]>([]);
+  const [readNoticeIds, setReadNoticeIds] = useState<string[]>(() => loadReadNoticeIds());
   const [isSyncingCompensations, setIsSyncingCompensations] = useState(false);
   const [returnToMenuOnBack, setReturnToMenuOnBack] = useState(false);
   // Strictly hidden admin operations console (NEVER exposed in player UI)
@@ -589,6 +611,7 @@ export default function App() {
     setControlSettingsOpen(false);
     setLoginBonusModalOpen(false);
     setPresentBoxModalOpen(false);
+    setNoticesModalOpen(false);
     setReturnToMenuOnBack(false);
     setMenuOpen(reopenMenu);
   }, []);
@@ -778,6 +801,8 @@ export default function App() {
   ]);
 
   const [p2pTrades, setP2pTrades] = useState<PlayerTradeOffer[]>(INITIAL_P2P_TRADE_OFFERS);
+  const [auctions, setAuctions] = useState<AuctionListing[]>(() => createInitialAuctionListings());
+  const [exchangeSyncing, setExchangeSyncing] = useState<boolean>(false);
   const [labyrinthFloorKills, setLabyrinthFloorKills] = useState<number>(0);
   const [labyrinthChestOpened, setLabyrinthChestOpened] = useState<boolean>(false);
   const [labyrinthVillagerAided, setLabyrinthVillagerAided] = useState<boolean>(false);
@@ -1412,9 +1437,16 @@ export default function App() {
       setBillingBusyKey(`create:${productId}`);
       setBillingNotice(null);
       try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (auth.currentUser) {
+          try {
+            const idToken = await auth.currentUser.getIdToken();
+            if (idToken) headers.Authorization = `Bearer ${idToken}`;
+          } catch {}
+        }
         const res = await fetch('/api/billing/orders', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({
             productId,
             playerName: playerRef.current.name || '冒険者',
@@ -1777,7 +1809,7 @@ export default function App() {
     [addChat]
   );
 
-  // Live Ops Status (public announcement + cashout availability)
+  // Live Ops Status (public announcement + operator notices + cashout availability)
   const fetchOpsStatus = useCallback(async () => {
     try {
       const res = await fetch('/api/ops/status', { cache: 'no-store' });
@@ -1787,8 +1819,26 @@ export default function App() {
         announcement: typeof data?.announcement === 'string' ? data.announcement : '',
         cashoutEnabled: data?.cashoutEnabled !== false,
       });
+      if (Array.isArray(data?.notices)) {
+        setOpsNotices(data.notices as OperatorNotice[]);
+      }
     } catch {}
   }, []);
+
+  const handleMarkNoticesRead = useCallback((ids: string[]) => {
+    if (!ids.length) return;
+    setReadNoticeIds((prev) => {
+      const next = Array.from(new Set([...ids, ...prev])).slice(0, 120);
+      saveReadNoticeIds(next);
+      return next;
+    });
+  }, []);
+
+  const unreadNoticesCount = useMemo(() => {
+    if (opsNotices.length === 0) return 0;
+    const readSet = new Set(readNoticeIds);
+    return opsNotices.filter((n) => !readSet.has(n.id)).length;
+  }, [opsNotices, readNoticeIds]);
 
   useEffect(() => {
     fetchOpsStatus();
@@ -3418,6 +3468,19 @@ export default function App() {
             (prev[monsterDropResult.item.name] || 0) + dropQty,
         }));
       }
+      const bonusCraftMat = monsterDropResult.bonusMaterial;
+      if (bonusCraftMat && bonusCraftMat.quantity > 0) {
+        setMaterials((prev) => ({
+          ...prev,
+          [bonusCraftMat.name]: (prev[bonusCraftMat.name] || 0) + bonusCraftMat.quantity,
+        }));
+        setJournal((prev) => recordItemCollection(prev, bonusCraftMat.name, bonusCraftMat.quantity).state);
+        addChat(
+          'system',
+          'Drop',
+          `🧰【本格クラフト遺品ドロップ】『${mName}』から【${bonusCraftMat.name} ×${bonusCraftMat.quantity}】を獲得しました！`
+        );
+      }
       if (isNamahageBoss) {
         setMaterials((prev) => ({
           ...prev,
@@ -4150,6 +4213,13 @@ export default function App() {
         }
         return;
       }
+      if (noticesModalOpen) {
+        if (e.code === 'Escape') {
+          setNoticesModalOpen(false);
+          setReturnToMenuOnBack(false);
+        }
+        return;
+      }
       if (royalPassModalOpen) {
         if (e.code === 'Escape') {
           setRoyalPassModalOpen(false);
@@ -4320,6 +4390,7 @@ export default function App() {
     calamityBossModalOpen,
     loginBonusModalOpen,
     presentBoxModalOpen,
+    noticesModalOpen,
     hiddenAdminConsoleOpen,
     controlPrefs.pc.keyBindings,
     useSkill,
@@ -5534,6 +5605,62 @@ export default function App() {
     );
   }, [addChat]);
 
+  const exchangeActorKey = useMemo(() => {
+    const raw = googleUser?.uid || player.name || 'adventurer_local';
+    const clean = raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48);
+    return clean.length >= 3 ? clean : 'adv_local';
+  }, [googleUser?.uid, player.name]);
+
+  const handleRefreshExchange = useCallback(async () => {
+    setExchangeSyncing(true);
+    try {
+      const res = await fetch('/api/exchange/state');
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data.trades)) {
+        const serverOffers: PlayerTradeOffer[] = data.trades.map((t: any) => ({
+          id: String(t.id),
+          sellerName: String(t.sellerName || '冒険者'),
+          traderName: String(t.sellerName || '冒険者'),
+          item: t.item,
+          offeredItem: t.item,
+          priceGold: Number(t.priceGold) || 0,
+          requestedGold: Number(t.priceGold) || 0,
+          priceShards: Number(t.priceShards) || 0,
+          requestedShards: Number(t.priceShards) || 0,
+          desc: String(t.desc || ''),
+          isOwnListing: t.sellerKey === exchangeActorKey,
+        }));
+        setP2pTrades((prev) => {
+          const npcBase = prev.filter((o) => !o.id.startsWith('tr_srv_') && !o.id.startsWith('tr_user_'));
+          const localOnly = prev.filter(
+            (o) => o.id.startsWith('tr_user_') && !serverOffers.some((s) => s.id === o.id)
+          );
+          return [...serverOffers, ...localOnly, ...npcBase];
+        });
+      }
+      if (Array.isArray(data.auctions)) {
+        const serverAuctions: AuctionListing[] = data.auctions;
+        setAuctions((prev) => {
+          const npcAndLocal = prev.filter(
+            (a) => !serverAuctions.some((sa) => sa.id === a.id)
+          );
+          return [...serverAuctions, ...npcAndLocal];
+        });
+      }
+    } catch {
+      // Offline / local mode fallback remains seamless
+    } finally {
+      setExchangeSyncing(false);
+    }
+  }, [exchangeActorKey]);
+
+  useEffect(() => {
+    if (activeModal === 'market') {
+      void handleRefreshExchange();
+    }
+  }, [activeModal, handleRefreshExchange]);
+
   // Execute Player-to-Player (P2P) Trade Offer
   const handleExecutePlayerTrade = useCallback(
     (offer: PlayerTradeOffer) => {
@@ -5546,14 +5673,40 @@ export default function App() {
       setP2pTrades((prev) => prev.filter((o) => o.id !== offer.id));
       soundFX.playEnhance(true);
       addChat('system', 'Trade', res.message);
-      if (idToken) {
+      fetch(`/api/exchange/trades/${encodeURIComponent(offer.id)}/complete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ buyerKey: exchangeActorKey }),
+      }).catch(() => {});
+      if (idToken && /^\d+$/.test(offer.id)) {
         fetch(`/api/trades/${offer.id}/complete`, {
           method: 'POST',
           headers: { Authorization: `Bearer ${idToken}` },
         }).catch(() => {});
       }
     },
-    [addChat, idToken]
+    [addChat, exchangeActorKey, idToken]
+  );
+
+  // Cancel Player's Own P2P Trade Listing
+  const handleCancelPlayerTrade = useCallback(
+    (offer: PlayerTradeOffer) => {
+      const res = cancelPlayerTradeListing(playerRef.current, offer);
+      if (!res.success) {
+        addChat('system', 'Trade', res.message);
+        return;
+      }
+      setPlayer(res.updatedPlayer);
+      setP2pTrades((prev) => prev.filter((o) => o.id !== offer.id));
+      soundFX.playGather();
+      addChat('system', 'Trade', res.message);
+      fetch(`/api/exchange/trades/${encodeURIComponent(offer.id)}/cancel`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sellerKey: exchangeActorKey }),
+      }).catch(() => {});
+    },
+    [addChat, exchangeActorKey]
   );
 
   // List an item from Player's Bag to Player-to-Player Trade
@@ -5573,6 +5726,19 @@ export default function App() {
       setP2pTrades((prev) => [res.offer!, ...prev]);
       soundFX.playGather();
       addChat('system', 'Trade', res.message);
+      fetch('/api/exchange/trades', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: res.offer.id,
+          sellerKey: exchangeActorKey,
+          sellerName: playerRef.current.name,
+          item,
+          priceGold: res.offer.priceGold,
+          priceShards: res.offer.priceShards,
+          desc: res.offer.desc,
+        }),
+      }).catch(() => {});
       if (idToken) {
         fetch('/api/trades', {
           method: 'POST',
@@ -5581,14 +5747,225 @@ export default function App() {
             Authorization: `Bearer ${idToken}`,
           },
           body: JSON.stringify({
-            itemJson: item,
-            priceGold,
-            priceShards,
+            traderName: playerRef.current.name,
+            offeredItemJson: item,
+            requestedGold: res.offer.priceGold,
+            requestedShards: res.offer.priceShards,
           }),
         }).catch(() => {});
       }
     },
-    [addChat, idToken]
+    [addChat, exchangeActorKey, idToken]
+  );
+
+  // Auction House: List Equipment from Bag
+  const handleCreateEquipmentAuction = useCallback(
+    (item: EquipmentItem, startPriceGold: number, buyoutPriceGold: number, durationMinutes: number) => {
+      const res = createEquipmentAuctionListing(
+        playerRef.current,
+        exchangeActorKey,
+        item,
+        startPriceGold,
+        buyoutPriceGold,
+        durationMinutes
+      );
+      if (!res.success || !res.listing) {
+        addChat('system', 'Auction', res.message);
+        return;
+      }
+      setPlayer(res.updatedPlayer);
+      setAuctions((prev) => [res.listing!, ...prev]);
+      soundFX.playGather();
+      addChat('system', 'Auction', res.message);
+      fetch('/api/exchange/auctions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: res.listing.id,
+          kind: 'equipment',
+          sellerKey: exchangeActorKey,
+          sellerName: res.listing.sellerName,
+          item,
+          startPriceGold: res.listing.startPriceGold,
+          buyoutPriceGold: res.listing.buyoutPriceGold,
+          durationMinutes,
+          desc: res.listing.desc,
+        }),
+      }).catch(() => {});
+    },
+    [addChat, exchangeActorKey]
+  );
+
+  // Auction House: List Crafting Material / Monster Relic
+  const handleCreateMaterialAuction = useCallback(
+    (
+      materialName: string,
+      quantity: number,
+      startPriceGold: number,
+      buyoutPriceGold: number,
+      durationMinutes: number
+    ) => {
+      const res = createMaterialAuctionListing(
+        playerRef.current,
+        materialsRef.current,
+        exchangeActorKey,
+        materialName,
+        quantity,
+        startPriceGold,
+        buyoutPriceGold,
+        durationMinutes
+      );
+      if (!res.success || !res.listing) {
+        addChat('system', 'Auction', res.message);
+        return;
+      }
+      setPlayer(res.updatedPlayer);
+      setMaterials(res.updatedMaterials);
+      setAuctions((prev) => [res.listing!, ...prev]);
+      soundFX.playGather();
+      addChat('system', 'Auction', res.message);
+      fetch('/api/exchange/auctions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: res.listing.id,
+          kind: 'material',
+          sellerKey: exchangeActorKey,
+          sellerName: res.listing.sellerName,
+          materialName,
+          materialQuantity: quantity,
+          startPriceGold: res.listing.startPriceGold,
+          buyoutPriceGold: res.listing.buyoutPriceGold,
+          durationMinutes,
+          desc: res.listing.desc,
+        }),
+      }).catch(() => {});
+    },
+    [addChat, exchangeActorKey]
+  );
+
+  // Auction House: Place Bid
+  const handlePlaceAuctionBid = useCallback(
+    (listing: AuctionListing, bidAmount: number) => {
+      const res = placeAuctionBid(
+        playerRef.current,
+        materialsRef.current,
+        exchangeActorKey,
+        listing,
+        bidAmount
+      );
+      if (!res.success) {
+        addChat('system', 'Auction', res.message);
+        return;
+      }
+      setPlayer(res.updatedPlayer);
+      setMaterials(res.updatedMaterials);
+      setAuctions((prev) =>
+        prev.map((a) => (a.id === listing.id ? res.updatedListing : a))
+      );
+      soundFX.playEnhance(res.wasBuyout);
+      addChat('system', 'Auction', res.message);
+      fetch(`/api/exchange/auctions/${encodeURIComponent(listing.id)}/bid`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          bidderKey: exchangeActorKey,
+          bidderName: playerRef.current.name,
+          bidAmount,
+        }),
+      }).catch(() => {});
+    },
+    [addChat, exchangeActorKey]
+  );
+
+  // Auction House: Instant Buyout
+  const handleBuyoutAuction = useCallback(
+    (listing: AuctionListing) => {
+      const res = buyoutAuctionListing(
+        playerRef.current,
+        materialsRef.current,
+        exchangeActorKey,
+        listing
+      );
+      if (!res.success) {
+        addChat('system', 'Auction', res.message);
+        return;
+      }
+      setPlayer(res.updatedPlayer);
+      setMaterials(res.updatedMaterials);
+      setAuctions((prev) =>
+        prev.map((a) => (a.id === listing.id ? res.updatedListing : a))
+      );
+      soundFX.playEnhance(true);
+      addChat('system', 'Auction', res.message);
+      fetch(`/api/exchange/auctions/${encodeURIComponent(listing.id)}/buyout`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          buyerKey: exchangeActorKey,
+          buyerName: playerRef.current.name,
+        }),
+      }).catch(() => {});
+    },
+    [addChat, exchangeActorKey]
+  );
+
+  // Auction House: Cancel Own Listing (0 bids)
+  const handleCancelAuction = useCallback(
+    (listing: AuctionListing) => {
+      const res = cancelAuctionListing(
+        playerRef.current,
+        materialsRef.current,
+        exchangeActorKey,
+        listing
+      );
+      if (!res.success) {
+        addChat('system', 'Auction', res.message);
+        return;
+      }
+      setPlayer(res.updatedPlayer);
+      setMaterials(res.updatedMaterials);
+      setAuctions((prev) => prev.filter((a) => a.id !== listing.id));
+      soundFX.playGather();
+      addChat('system', 'Auction', res.message);
+      fetch(`/api/exchange/auctions/${encodeURIComponent(listing.id)}/cancel`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sellerKey: exchangeActorKey }),
+      }).catch(() => {});
+    },
+    [addChat, exchangeActorKey]
+  );
+
+  // Auction House: Settle Ended / Sold Auction (Claim Item or Gold Payout)
+  const handleSettleAuction = useCallback(
+    (listing: AuctionListing) => {
+      const res = settleAuctionListing(
+        playerRef.current,
+        materialsRef.current,
+        exchangeActorKey,
+        listing
+      );
+      if (!res.success) {
+        addChat('system', 'Auction', res.message);
+        return;
+      }
+      setPlayer(res.updatedPlayer);
+      setMaterials(res.updatedMaterials);
+      setAuctions((prev) =>
+        prev
+          .map((a) => (a.id === listing.id ? res.updatedListing : a))
+          .filter((a) => !(a.settledByWinner && a.settledBySeller))
+      );
+      soundFX.playEnhance(true);
+      addChat('system', 'Auction', res.message);
+      fetch(`/api/exchange/auctions/${encodeURIComponent(listing.id)}/settle`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ actorKey: exchangeActorKey }),
+      }).catch(() => {});
+    },
+    [addChat, exchangeActorKey]
   );
 
   // Buy Land Plot & Open Player's Own 3D Shop
@@ -6066,12 +6443,30 @@ export default function App() {
     [addChat, labyrinthLayout, secondLabyrinthLayout, startFreshInfiniteBossRun, stopInfiniteBossRunTimer]
   );
 
-  // Plan 09: Warp to a World Landmark directly by coordinates
+  // Plan 09 + Discovery Gate: Warp to a World Landmark ONLY after visiting/discovering it
   const handleWarpToLandmark = useCallback(
     (landmark: WorldLandmarkDefinition) => {
+      const check = canWarpToLandmark(playerRef.current, landmark);
+      if (!check.allowed) {
+        addChat('system', 'Map', check.reason || `🔒 【${landmark.name}】へ実際に足を運ぶとワープが解放されます。`);
+        return;
+      }
       handleWarpToWorldPos(landmark.x, landmark.z, landmark.name);
     },
-    [handleWarpToWorldPos]
+    [addChat, handleWarpToWorldPos]
+  );
+
+  // Discovery Gate: Pin a World Landmark ONLY after visiting/discovering it
+  const handlePinLandmark = useCallback(
+    (landmark: WorldLandmarkDefinition) => {
+      const check = canPinLandmark(playerRef.current, landmark);
+      if (!check.allowed) {
+        addChat('system', 'Map', check.reason || `🔒 【${landmark.name}】へ実際に足を運ぶとピン設定が解放されます。`);
+        return;
+      }
+      handleSetRadarPinPos(landmark.x, landmark.z, landmark.name);
+    },
+    [addChat, handleSetRadarPinPos]
   );
 
   // Teleport to the Star-Eclipse Raid Altar & summon/focus Abyss Bahamut
@@ -7314,12 +7709,21 @@ export default function App() {
         </div>
       )}
 
-      {/* Live Ops Announcement Banner (only shown if set by admin) */}
+      {/* Live Ops Announcement Banner (only shown if set by admin; clickable to open full notices) */}
       {opsStatus.announcement && (
         <div className="fixed top-1.5 left-1/2 -translate-x-1/2 z-30 pointer-events-none max-w-[92vw]">
-          <div className="px-3.5 py-1 rounded-lg border border-amber-400/60 bg-slate-950/92 text-amber-200 text-[11px] font-bold shadow-lg truncate">
+          <button
+            type="button"
+            data-testid="hud-announcement-banner"
+            onClick={() => {
+              setReturnToMenuOnBack(false);
+              setNoticesModalOpen(true);
+              fetchOpsStatus();
+            }}
+            className="pointer-events-auto cursor-pointer px-3.5 py-1 rounded-lg border border-amber-400/60 bg-slate-950/92 hover:bg-slate-900 text-amber-200 text-[11px] font-bold shadow-lg truncate max-w-[92vw] block"
+          >
             📢 お知らせ: {opsStatus.announcement}
-          </div>
+          </button>
         </div>
       )}
 
@@ -7459,6 +7863,12 @@ export default function App() {
           onGoogleLogout={handleGoogleLogout}
           onStartGame={handleStartGame}
           onOpenControlSettings={() => handleOpenControlSettings()}
+          onOpenNotices={() => {
+            setReturnToMenuOnBack(false);
+            setNoticesModalOpen(true);
+            fetchOpsStatus();
+          }}
+          unreadNoticesCount={unreadNoticesCount}
           settingsOpen={controlSettingsOpen}
           controlHintText={`スマホ: ${
             controlPrefs.mobile.handedness === 'left' ? '右手移動・左手攻撃' : '左手移動・右手攻撃'
@@ -9199,6 +9609,24 @@ export default function App() {
                       </button>
                       <button
                         type="button"
+                        data-testid="menu-open-notices-btn"
+                        onClick={() => {
+                          setReturnToMenuOnBack(true);
+                          setMenuOpen(false);
+                          setNoticesModalOpen(true);
+                          fetchOpsStatus();
+                        }}
+                        className="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-amber-950/90 hover:bg-amber-900 border border-amber-400/75 text-amber-200 text-xs font-extrabold cursor-pointer whitespace-nowrap flex items-center gap-1"
+                      >
+                        <span>お知らせ</span>
+                        {unreadNoticesCount > 0 && (
+                          <span className="px-1.5 rounded bg-amber-400 text-slate-950 text-[10px] font-black tabular-nums">
+                            {unreadNoticesCount}
+                          </span>
+                        )}
+                      </button>
+                      <button
+                        type="button"
                         data-testid="menu-open-royalpass-btn"
                         onClick={() => {
                           setReturnToMenuOnBack(true);
@@ -9830,7 +10258,18 @@ export default function App() {
             onStartLabyrinthFloor={handleStartLabyrinthFloor}
             onResetLabyrinthDungeon={handleResetLabyrinthDungeon}
             onExecutePlayerTrade={handleExecutePlayerTrade}
+            onCancelPlayerTrade={handleCancelPlayerTrade}
             onListBagItemForTrade={handleListBagItemForTrade}
+            auctions={auctions}
+            exchangeActorKey={exchangeActorKey}
+            exchangeSyncing={exchangeSyncing}
+            onRefreshExchange={handleRefreshExchange}
+            onCreateEquipmentAuction={handleCreateEquipmentAuction}
+            onCreateMaterialAuction={handleCreateMaterialAuction}
+            onPlaceAuctionBid={handlePlaceAuctionBid}
+            onBuyoutAuction={handleBuyoutAuction}
+            onCancelAuction={handleCancelAuction}
+            onSettleAuction={handleSettleAuction}
             onPurchaseLandShop={handlePurchaseLandShop}
             onUpgradeShop={handleUpgradeShop}
             onCollectShopRevenue={handleCollectShopRevenue}
@@ -9915,6 +10354,7 @@ export default function App() {
             onSendCoopStamp={handleSendCoopStamp}
             playerPos={{ x: pos.x, z: pos.z }}
             onWarpToLandmark={handleWarpToLandmark}
+            onPinLandmark={handlePinLandmark}
             onClaimDailyMission={handleClaimDailyMission}
           />
 
@@ -10301,6 +10741,7 @@ export default function App() {
                     !calamityBossModalOpen &&
                     !loginBonusModalOpen &&
                     !presentBoxModalOpen &&
+                    !noticesModalOpen &&
                     !hiddenAdminConsoleOpen &&
                     !mobileMapOpen
                   }
@@ -10575,6 +11016,7 @@ export default function App() {
                 !calamityBossModalOpen &&
                 !loginBonusModalOpen &&
                 !presentBoxModalOpen &&
+                !noticesModalOpen &&
                 !hiddenAdminConsoleOpen
               }
               settings={controlPrefs.mobile}
@@ -11255,6 +11697,35 @@ export default function App() {
                     <button
                       type="button"
                       tabIndex={-1}
+                      data-testid="dock-open-notices-btn"
+                      onClick={(e) => {
+                        e.currentTarget.blur();
+                        setReturnToMenuOnBack(false);
+                        setMenuOpen(false);
+                        setActiveModal(null);
+                        setNoticesModalOpen((v) => {
+                          const next = !v;
+                          if (next) fetchOpsStatus();
+                          return next;
+                        });
+                      }}
+                      className={`px-2.5 py-1.5 rounded-lg border text-xs font-extrabold transition cursor-pointer whitespace-nowrap shrink-0 flex items-center gap-1 ${
+                        noticesModalOpen
+                          ? 'bg-amber-400 border-amber-200 text-slate-950'
+                          : 'bg-amber-950/80 hover:bg-amber-900 border-amber-400/70 text-amber-200'
+                      }`}
+                    >
+                      <span>お知らせ</span>
+                      {unreadNoticesCount > 0 && (
+                        <span className="px-1.5 py-0.2 rounded bg-amber-400 text-slate-950 text-[10px] font-extrabold font-mono-num">
+                          {unreadNoticesCount}
+                        </span>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      tabIndex={-1}
                       data-testid="dock-open-royalpass-btn"
                       onClick={(e) => {
                         e.currentTarget.blur();
@@ -11648,6 +12119,18 @@ export default function App() {
           setPresentBoxModalOpen(false);
           setLoginBonusModalOpen(true);
         }}
+      />
+
+      {/* Operator Announcements (Player-Facing Notices) */}
+      <NoticesModal
+        open={noticesModalOpen}
+        notices={opsNotices}
+        bannerAnnouncement={opsStatus.announcement}
+        readIds={readNoticeIds}
+        onMarkRead={handleMarkNoticesRead}
+        onRefresh={fetchOpsStatus}
+        onClose={() => closeAllGameModals(false)}
+        onBackToMenu={returnToMenuOnBack ? handleBackToMenu : undefined}
       />
 
       {/* Strictly Hidden Admin Operations Console (Zero visible triggers in player UI) */}

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { CheckCircle2, LogOut, SlidersHorizontal, Smartphone, UserCheck } from 'lucide-react';
+import { Bell, CheckCircle2, LogOut, SlidersHorizontal, Smartphone, UserCheck } from 'lucide-react';
 import { IOSInstallGuideModal, PWAInstallButton } from './PWAControls';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import type { LinkedGoogleAccountRecord } from '../game/rules';
@@ -27,6 +27,8 @@ interface TitleScreenProps {
   onGoogleLogout: () => void;
   onStartGame: (registeredPlayerName: string) => void;
   onOpenControlSettings?: () => void;
+  onOpenNotices?: () => void;
+  unreadNoticesCount?: number;
   settingsOpen?: boolean;
   controlHintText?: string;
 }
@@ -74,6 +76,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   onGoogleLogout,
   onStartGame,
   onOpenControlSettings,
+  onOpenNotices,
+  unreadNoticesCount = 0,
   settingsOpen = false,
   controlHintText,
 }) => {
@@ -393,6 +397,25 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
         {/* Secondary Controls & PWA Install */}
         <div className="flex flex-wrap items-center gap-2.5">
+          {onOpenNotices && (
+            <button
+              type="button"
+              data-testid="title-open-notices-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onOpenNotices();
+              }}
+              className="min-h-[42px] px-4 py-2.5 rounded-lg border border-amber-400/60 bg-slate-900/95 hover:bg-slate-800 text-amber-200 font-bold text-xs sm:text-sm tracking-wide transition cursor-pointer shadow-lg whitespace-nowrap shrink-0 inline-flex items-center gap-1.5"
+            >
+              <Bell className="w-4 h-4 shrink-0" />
+              <span>運営からのお知らせ</span>
+              {unreadNoticesCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 text-[10px] font-black tabular-nums">
+                  {unreadNoticesCount}
+                </span>
+              )}
+            </button>
+          )}
           {onOpenControlSettings && (
             <button
               type="button"

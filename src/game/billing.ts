@@ -52,11 +52,61 @@ export interface BillingOrderRecord {
   transferId: string | null;
   playerName: string;
   ownerUid: string | null;
+  ownerEmail?: string | null;
+  adminNote?: string | null;
   createdAt: string;
   expiresAt: string | null;
   paidAt: string | null;
   fulfilledAt: string | null;
   authMode: 'api_key' | 'receive_code';
+}
+
+export type OperatorNoticeCategory = 'important' | 'update' | 'event' | 'maintenance';
+
+export interface OperatorNotice {
+  id: string;
+  category: OperatorNoticeCategory;
+  title: string;
+  body: string;
+  pinned: boolean;
+  publishedAt: string;
+  updatedAt: string;
+  author: string;
+}
+
+export function validateOperatorNoticeInput(raw: unknown): {
+  valid: boolean;
+  sanitized?: {
+    category: OperatorNoticeCategory;
+    title: string;
+    body: string;
+    pinned: boolean;
+  };
+  error?: string;
+} {
+  const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const validCategories: OperatorNoticeCategory[] = ['important', 'update', 'event', 'maintenance'];
+  const rawCat = String(obj.category || 'update').trim() as OperatorNoticeCategory;
+  const category: OperatorNoticeCategory = validCategories.includes(rawCat) ? rawCat : 'update';
+  const title = String(obj.title || '')
+    .replace(/[\r\n\t<>]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80);
+  const body = String(obj.body || '')
+    .replace(/[<>]/g, '')
+    .replace(/\r\n/g, '\n')
+    .trim()
+    .slice(0, 1500);
+  const pinned = Boolean(obj.pinned);
+
+  if (title.length < 2) {
+    return { valid: false, error: 'お知らせタイトルは2文字以上80文字以内で入力してください。' };
+  }
+  if (body.length < 4) {
+    return { valid: false, error: 'お知らせ本文は4文字以上1500文字以内で入力してください。' };
+  }
+  return { valid: true, sanitized: { category, title, body, pinned } };
 }
 
 export const KAROPAY_DEFAULT_API_BASE = 'https://karopay.karon.jp';
@@ -417,11 +467,11 @@ export function applyVipRewardBonus(
   return Math.round(baseValue * (1 + bonusPct / 100));
 }
 
-// --- Casino Coin -> KaroPay Balance Cashout (50:50 Break-Even Calibrated) ---
-// Pack benchmark: $1,000 pack grants 10,000 coins; base cashout at 20 coins = $1 returns $500 (exact 50:50 break-even).
-export const CASINO_KAROPAY_COINS_PER_DOLLAR = 20;
-export const CASINO_KAROPAY_MIN_COINS = 1000; // $50 base minimum
-export const CASINO_KAROPAY_MAX_COINS = 200000; // $10,000 base maximum per request
+// --- Casino Coin -> KaroPay Balance Cashout (Fixed 1,000 Coins = $1 KaroPay, Manual Review Only) ---
+// Rate: 1,000 G = 1 Casino Coin / 1,000 Casino Coins = $1 KaroPay (manual review only; no auto-payout).
+export const CASINO_KAROPAY_COINS_PER_DOLLAR = 1000;
+export const CASINO_KAROPAY_MIN_COINS = 1000; // $1 minimum
+export const CASINO_KAROPAY_MAX_COINS = 1000000; // $1,000 maximum per request
 export const CASINO_BREAK_EVEN_TARGET_RATIO = 0.5; // 50% revenue-to-payout break-even target
 
 export interface BreakEvenCashoutContext {
@@ -446,6 +496,8 @@ export interface BreakEvenCashoutQuote {
 export interface CasinoCashoutRequest {
   cashoutId: string;
   playerName: string;
+  playerUid?: string | null;
+  playerEmail?: string | null;
   karopayRecipient: string;
   coinAmount: number;
   karopayDollars: number;
@@ -484,57 +536,28 @@ export function computeBreakEvenCashoutQuote(
       consumptionFactor: 1,
       effectiveMultiplier: 1,
       projectedPayoutRatioPct: 0,
-      statusLabel: '標準バランス（ごぶごぶ適正）',
+      statusLabel: '固定レート（1,000コイン = $1・手動審査）',
     };
   }
 
   const revenueDollars = Math.max(0, Number(context.totalRevenueDollars) || 0);
   const cashedOutDollars = Math.max(0, Number(context.totalCashedOutDollars) || 0);
-  // Seed baseline pool of $2,000 so initial server state evaluates smoothly at standard 50% balance
   const effectivePoolDollars = Math.max(2000, revenueDollars);
-  const projectedPayoutRatio = (cashedOutDollars + baseDollars) / effectivePoolDollars;
-
-  const serverBalanceFactor =
-    projectedPayoutRatio <= CASINO_BREAK_EVEN_TARGET_RATIO
-      ? 1
-      : Math.max(0.55, Math.min(1, CASINO_BREAK_EVEN_TARGET_RATIO / projectedPayoutRatio));
-
-  const playerSpentCoins = Math.max(0, Math.floor(Number(context.playerSpentCoins) || 0));
-  const playRatio = Math.min(1, playerSpentCoins / Math.max(1, coinAmount));
-  // Active play (spent >= cashout amount) receives full 1.0x; unplayed immediate cashout scales to 0.70x
-  const consumptionFactor = Number((0.7 + 0.3 * playRatio).toFixed(4));
-
-  const effectiveMultiplier = Math.max(
-    0.5,
-    Math.min(1, Number((serverBalanceFactor * consumptionFactor).toFixed(4)))
-  );
-  const karopayDollars = Math.max(1, Math.floor(baseDollars * effectiveMultiplier));
-  const effectiveCoinsPerDollar = Number(
-    (CASINO_KAROPAY_COINS_PER_DOLLAR / effectiveMultiplier).toFixed(1)
-  );
+  const karopayDollars = baseDollars;
   const projectedPayoutRatioPct = Number(
     (((cashedOutDollars + karopayDollars) / effectivePoolDollars) * 100).toFixed(1)
   );
-
-  let statusLabel = '標準バランス（ごぶごぶ適正）';
-  if (serverBalanceFactor < 0.99 && consumptionFactor < 0.99) {
-    statusLabel = '収益・消費バランス連動調整中';
-  } else if (serverBalanceFactor < 0.99) {
-    statusLabel = '全体収益バランス調整中';
-  } else if (consumptionFactor < 0.99) {
-    statusLabel = 'プレイ消費バランス調整中';
-  }
 
   return {
     coinAmount,
     baseDollars,
     karopayDollars,
-    effectiveCoinsPerDollar,
-    serverBalanceFactor: Number(serverBalanceFactor.toFixed(4)),
-    consumptionFactor,
-    effectiveMultiplier,
+    effectiveCoinsPerDollar: CASINO_KAROPAY_COINS_PER_DOLLAR,
+    serverBalanceFactor: 1,
+    consumptionFactor: 1,
+    effectiveMultiplier: 1,
     projectedPayoutRatioPct,
-    statusLabel,
+    statusLabel: '固定レート（1,000コイン = $1・手動審査）',
   };
 }
 
