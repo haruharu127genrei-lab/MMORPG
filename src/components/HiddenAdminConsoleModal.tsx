@@ -5,6 +5,11 @@ import {
   ServerCompensationRecord,
   formatPresentRewardSummary,
 } from '../game/loginBonusAndPresents';
+import {
+  ANTICHEAT_SIGNAL_LABELS,
+  AntiCheatReportStatus,
+  ServerAntiCheatReport,
+} from '../game/antiCheatGuard';
 
 interface AdminOverviewData {
   actor: string;
@@ -43,6 +48,18 @@ interface AdminOverviewData {
   recentOrders: BillingOrderRecord[];
   cashouts: CasinoCashoutRequest[];
   compensations?: ServerCompensationRecord[];
+  antiCheatReports?: ServerAntiCheatReport[];
+  antiCheatSummary?: {
+    total: number;
+    unresolved: number;
+    autoClickerCount: number;
+    rateLimitCount: number;
+  };
+  operatorInternalPolicy?: Array<{
+    id: string;
+    title: string;
+    detail: string;
+  }>;
   auditLog: Array<{
     id: string;
     timestamp: string;
@@ -75,7 +92,9 @@ export const HiddenAdminConsoleModal: React.FC<HiddenAdminConsoleModalProps> = (
   const [loading, setLoading] = useState(false);
 
   const [overview, setOverview] = useState<AdminOverviewData | null>(null);
-  const [tab, setTab] = useState<'compensations' | 'cashouts' | 'orders' | 'ops' | 'audit'>('compensations');
+  const [tab, setTab] = useState<'compensations' | 'anticheat' | 'cashouts' | 'orders' | 'ops' | 'audit'>('compensations');
+  const [antiCheatFilter, setAntiCheatFilter] = useState<'all' | 'open' | 'auto_clicker_tool' | 'rate_limit_exceeded'>('all');
+  const [antiCheatNotes, setAntiCheatNotes] = useState<Record<string, string>>({});
   const [transferInputs, setTransferInputs] = useState<Record<string, string>>({});
   const [noteInputs, setNoteInputs] = useState<Record<string, string>>({});
   const [announcementDraft, setAnnouncementDraft] = useState('');
@@ -358,6 +377,37 @@ export const HiddenAdminConsoleModal: React.FC<HiddenAdminConsoleModalProps> = (
     await fetchOverview(adminToken);
   };
 
+  const handleUpdateAntiCheatStatus = async (
+    reportId: string,
+    status: AntiCheatReportStatus,
+    fallbackNote: string
+  ) => {
+    if (!adminToken) return;
+    setFeedback(null);
+    const operatorNote = antiCheatNotes[reportId] ?? fallbackNote;
+    const res = await fetch(`/api/admin/anticheat/${encodeURIComponent(reportId)}/status`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({ status, operatorNote }),
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.ok) {
+      setFeedback(`エラー: ${data?.error || '監視報告の更新に失敗しました'}`);
+      return;
+    }
+    const statusLabelMap: Record<AntiCheatReportStatus, string> = {
+      open: '未対応',
+      reviewed: '確認済',
+      actioned: '対処済',
+      dismissed: '却下',
+    };
+    setFeedback(`報告 ${reportId} を「${statusLabelMap[status]}」に更新しました。`);
+    await fetchOverview(adminToken);
+  };
+
   return (
     <div
       className="fixed inset-0 z-[70] flex items-center justify-center bg-black/90 p-2 sm:p-4"
@@ -533,24 +583,39 @@ export const HiddenAdminConsoleModal: React.FC<HiddenAdminConsoleModalProps> = (
                   {
                     id: 'compensations',
                     label: `補填配布 (${(overview.compensations || []).filter((c) => !c.revoked).length})`,
+                    badge: 0,
                   },
-                  { id: 'cashouts', label: `カジノ→KaroPay換金 (${overview.cashoutSummary.pendingCount})` },
-                  { id: 'orders', label: `課金注文 (${overview.recentOrders.length})` },
-                  { id: 'ops', label: 'お知らせ＆運用設定' },
-                  { id: 'audit', label: '監査ログ' },
+                  {
+                    id: 'anticheat',
+                    label: '連打監視・共有',
+                    badge: overview.antiCheatSummary?.unresolved || 0,
+                  },
+                  {
+                    id: 'cashouts',
+                    label: `カジノ→KaroPay換金 (${overview.cashoutSummary.pendingCount})`,
+                    badge: 0,
+                  },
+                  { id: 'orders', label: `課金注文 (${overview.recentOrders.length})`, badge: 0 },
+                  { id: 'ops', label: 'お知らせ＆運用設定', badge: 0 },
+                  { id: 'audit', label: '監査ログ', badge: 0 },
                 ] as const
               ).map((t) => (
                 <button
                   key={t.id}
                   type="button"
                   onClick={() => setTab(t.id)}
-                  className={`min-h-[40px] px-3 rounded-lg border text-xs font-extrabold cursor-pointer ${
+                  className={`min-h-[40px] px-3 rounded-lg border text-xs font-extrabold cursor-pointer inline-flex items-center gap-1.5 ${
                     tab === t.id
                       ? 'border-rose-400 bg-rose-500/20 text-rose-200'
                       : 'border-slate-800 bg-slate-900 text-slate-300'
                   }`}
                 >
-                  {t.label}
+                  <span>{t.label}</span>
+                  {t.badge > 0 && (
+                    <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-black">
+                      {t.badge}
+                    </span>
+                  )}
                 </button>
               ))}
               <button
@@ -984,6 +1049,255 @@ export const HiddenAdminConsoleModal: React.FC<HiddenAdminConsoleModalProps> = (
                 >
                   設定を保存・配信する
                 </button>
+              </div>
+            )}
+
+            {/* Tab 5: Confidential Operator-Only Anti-Cheat Policy & Reports */}
+            {tab === 'anticheat' && (
+              <div className="space-y-4 text-xs">
+                {/* Operator-only shared rules (STRICTLY CONFIDENTIAL) */}
+                <div className="rounded-xl border border-rose-500/50 bg-rose-950/30 p-4 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-sm font-extrabold text-rose-200">
+                      運営内部共有ルール（プレイヤー非公開・社外秘）
+                    </div>
+                    <span className="px-2 py-0.5 rounded border border-rose-400/50 bg-rose-900/60 text-[10px] font-black text-rose-100">
+                      運営限定共有
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-rose-200/80 leading-relaxed">
+                    ※以下の仕様・閾値・自動報告の仕組みは運営内部でのみ共有する機密事項です。一般プレイヤー画面・お知らせ・チャット・公開APIには一切公開しません。
+                  </p>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-1">
+                    {(overview.operatorInternalPolicy || []).map((rule, idx) => (
+                      <div
+                        key={rule.id}
+                        className="rounded-lg border border-rose-500/30 bg-slate-950/80 p-3 space-y-1"
+                      >
+                        <div className="font-extrabold text-amber-300">
+                          {idx + 1}. {rule.title}
+                        </div>
+                        <div className="text-[11px] text-slate-300 leading-relaxed">
+                          {rule.detail}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Summary KPI cards */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  <div className="rounded-xl border border-rose-500/40 bg-slate-900 p-3">
+                    <div className="text-[11px] text-slate-400">未対応の報告</div>
+                    <div className="text-lg font-black text-rose-300">
+                      {overview.antiCheatSummary?.unresolved || 0} 件
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-amber-500/40 bg-slate-900 p-3">
+                    <div className="text-[11px] text-slate-400">連打ツール検知</div>
+                    <div className="text-lg font-black text-amber-300">
+                      {overview.antiCheatSummary?.autoClickerCount || 0} 件
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-sky-500/40 bg-slate-900 p-3">
+                    <div className="text-[11px] text-slate-400">5秒200回超過</div>
+                    <div className="text-lg font-black text-sky-300">
+                      {overview.antiCheatSummary?.rateLimitCount || 0} 件
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-slate-700 bg-slate-900 p-3">
+                    <div className="text-[11px] text-slate-400">累計報告数</div>
+                    <div className="text-lg font-black text-slate-100">
+                      {overview.antiCheatSummary?.total || 0} 件
+                    </div>
+                  </div>
+                </div>
+
+                {/* Filter buttons */}
+                <div className="flex flex-wrap items-center gap-2">
+                  {(
+                    [
+                      { id: 'all', label: 'すべて' },
+                      { id: 'open', label: '未対応のみ' },
+                      { id: 'auto_clicker_tool', label: '連打ツール検知' },
+                      { id: 'rate_limit_exceeded', label: '5秒200回超過' },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setAntiCheatFilter(f.id)}
+                      className={`min-h-[36px] px-3 rounded-lg border text-xs font-extrabold cursor-pointer ${
+                        antiCheatFilter === f.id
+                          ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                          : 'border-slate-800 bg-slate-900 text-slate-300'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Incoming reports list */}
+                {(() => {
+                  const list = (overview.antiCheatReports || []).filter((r) => {
+                    if (antiCheatFilter === 'open') return r.status === 'open';
+                    if (antiCheatFilter === 'auto_clicker_tool') return r.violationType === 'auto_clicker_tool';
+                    if (antiCheatFilter === 'rate_limit_exceeded') return r.violationType === 'rate_limit_exceeded';
+                    return true;
+                  });
+
+                  if (list.length === 0) {
+                    return (
+                      <div className="rounded-xl border border-slate-800 bg-slate-900 p-6 text-center text-slate-400">
+                        該当する自動監視報告はありません。
+                      </div>
+                    );
+                  }
+
+                  const statusMeta: Record<
+                    AntiCheatReportStatus,
+                    { label: string; cls: string }
+                  > = {
+                    open: { label: '未対応', cls: 'border-rose-500/60 bg-rose-950/60 text-rose-200' },
+                    reviewed: { label: '確認済', cls: 'border-sky-500/60 bg-sky-950/60 text-sky-200' },
+                    actioned: { label: '対処済', cls: 'border-emerald-500/60 bg-emerald-950/60 text-emerald-200' },
+                    dismissed: { label: '却下', cls: 'border-slate-600 bg-slate-800 text-slate-300' },
+                  };
+
+                  return (
+                    <div className="space-y-3">
+                      {list.map((report) => {
+                        const st = statusMeta[report.status] || statusMeta.open;
+                        const isTool = report.violationType === 'auto_clicker_tool';
+                        return (
+                          <div
+                            key={report.id}
+                            className="rounded-xl border border-slate-800 bg-slate-900 p-3.5 space-y-2.5"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span
+                                  className={`px-2 py-0.5 rounded border text-[11px] font-black ${
+                                    isTool
+                                      ? 'border-rose-500/60 bg-rose-900/50 text-rose-200'
+                                      : 'border-amber-500/60 bg-amber-900/50 text-amber-200'
+                                  }`}
+                                >
+                                  {isTool ? '連打ツール疑い検知' : '5秒間200回上限超過'}
+                                </span>
+                                <span className={`px-2 py-0.5 rounded border text-[11px] font-bold ${st.cls}`}>
+                                  {st.label}
+                                </span>
+                                <span className="font-extrabold text-white text-sm">
+                                  {report.playerName}
+                                </span>
+                                <span className="text-[11px] text-slate-400 font-mono">
+                                  {report.source === 'server_ws' ? '[Server-WS]' : '[Client]'} / {report.actionType}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-slate-400 font-mono">
+                                {report.createdAt.slice(0, 19).replace('T', ' ')} / {report.id}
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap gap-1.5">
+                              {report.signals.map((sig) => (
+                                <span
+                                  key={sig}
+                                  className="px-2 py-0.5 rounded bg-slate-950 border border-slate-700 text-[11px] font-bold text-amber-200"
+                                >
+                                  {ANTICHEAT_SIGNAL_LABELS[sig] || sig}
+                                </span>
+                              ))}
+                            </div>
+
+                            <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-2 rounded-lg border border-slate-800 bg-slate-950/70 p-2.5 font-mono text-[11px]">
+                              <div>
+                                <div className="text-slate-500">5秒回数</div>
+                                <div className="font-bold text-rose-300">{report.metrics.windowCount5s} 回</div>
+                              </div>
+                              <div>
+                                <div className="text-slate-500">瞬間CPS</div>
+                                <div className="font-bold text-amber-300">{report.metrics.peakCps} /秒</div>
+                              </div>
+                              <div>
+                                <div className="text-slate-500">平均間隔</div>
+                                <div className="font-bold text-slate-200">{report.metrics.meanIntervalMs} ms</div>
+                              </div>
+                              <div>
+                                <div className="text-slate-500">標準偏差</div>
+                                <div className="font-bold text-slate-200">{report.metrics.stdDevMs} ms</div>
+                              </div>
+                              <div>
+                                <div className="text-slate-500">等間隔集中</div>
+                                <div className="font-bold text-slate-200">
+                                  {Math.round(report.metrics.maxBinRatio * 100)}%
+                                </div>
+                              </div>
+                              <div>
+                                <div className="text-slate-500">非信頼入力</div>
+                                <div className="font-bold text-rose-300">{report.metrics.untrustedCount} 回</div>
+                              </div>
+                              <div>
+                                <div className="text-slate-500">5ms未満</div>
+                                <div className="font-bold text-rose-300">{report.metrics.sub5msCount} 回</div>
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-400 font-mono">
+                              <span>IP: {report.clientIp}</span>
+                              {report.playerUid && <span>UID: {report.playerUid}</span>}
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2 pt-1">
+                              <input
+                                type="text"
+                                value={antiCheatNotes[report.id] ?? report.operatorNote}
+                                onChange={(e) =>
+                                  setAntiCheatNotes((prev) => ({
+                                    ...prev,
+                                    [report.id]: e.target.value,
+                                  }))
+                                }
+                                maxLength={200}
+                                placeholder="運営対応メモ（任意・内部のみ）"
+                                className="flex-1 min-w-[200px] min-h-[38px] px-3 rounded-lg border border-slate-700 bg-slate-950 text-xs text-white"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleUpdateAntiCheatStatus(report.id, 'reviewed', report.operatorNote)
+                                }
+                                className="min-h-[38px] px-3 rounded-lg border border-sky-500/60 bg-sky-900/40 hover:bg-sky-800/60 text-sky-200 font-extrabold cursor-pointer"
+                              >
+                                確認済
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleUpdateAntiCheatStatus(report.id, 'actioned', report.operatorNote)
+                                }
+                                className="min-h-[38px] px-3 rounded-lg border border-emerald-500/60 bg-emerald-900/40 hover:bg-emerald-800/60 text-emerald-200 font-extrabold cursor-pointer"
+                              >
+                                対処済
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleUpdateAntiCheatStatus(report.id, 'dismissed', report.operatorNote)
+                                }
+                                className="min-h-[38px] px-3 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold cursor-pointer"
+                              >
+                                却下
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
               </div>
             )}
 

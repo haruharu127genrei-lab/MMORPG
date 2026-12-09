@@ -59,6 +59,13 @@ import {
 } from './loginBonusAndPresents';
 import { sanitizePlayerState } from './saveStorage';
 import {
+  OPERATOR_SHARED_ANTICHEAT_POLICY,
+  RAPID_INPUT_MAX_PER_WINDOW,
+  RAPID_INPUT_WINDOW_MS,
+  RapidInputGuard,
+  validateAntiCheatReportPayload,
+} from './antiCheatGuard';
+import {
   PLAYER_NAME_MAX_LENGTH,
   buildLinkedGoogleAccountRecord,
   maskEmailForDisplay,
@@ -494,5 +501,124 @@ test('Initial player name validation and lightweight Google login account persis
   assert.equal(savedPlayer.linkedGoogleAccount?.uid, 'uid_google_123');
   assert.equal(savedPlayer.linkedGoogleAccount?.loginCount, 3);
 });
+
+test('RapidInputGuard enforces 200 inputs per 5s window, reports excess, and recovers after window expiry', () => {
+  assert.equal(RAPID_INPUT_WINDOW_MS, 5000);
+  assert.equal(RAPID_INPUT_MAX_PER_WINDOW, 200);
+  assert.equal(OPERATOR_SHARED_ANTICHEAT_POLICY.length, 2);
+
+  // 1. Fast natural human tapping (50 taps across ~4.5s with human jitter) must pass with zero reports
+  const humanGuard = new RapidInputGuard();
+  let t = 100_000;
+  const jitterPattern = [72, 95, 118, 84, 132, 79, 105, 91, 126, 88];
+  for (let i = 0; i < 50; i += 1) {
+    t += jitterPattern[i % jitterPattern.length];
+    const res = humanGuard.recordInput('normal_attack', true, t);
+    assert.equal(res.allowed, true);
+    assert.equal(res.report, null);
+  }
+
+  // 2. Manual rapid tapping exceeding 200 inputs inside 5 seconds:
+  //    First 200 allowed, 201st+ silently blocked and emits report; rolling window recovers after 5s
+  const capGuard = new RapidInputGuard();
+  let t2 = 200_000;
+  let reportCount = 0;
+  let capturedViolation: string | null = null;
+  // Use wide variable spacing totaling ~4800ms for 200 taps (~24ms avg with irregular bursts)
+  // Note: keep intervals mixed so we verify the 200/5s cap cleanly
+  for (let i = 1; i <= 205; i += 1) {
+    // Alternating bursty timestamps within 4900ms window
+    t2 += i % 2 === 0 ? 18 : 28;
+    const res = capGuard.recordInput('normal_attack', true, t2);
+    if (i <= 200) {
+      assert.equal(res.allowed, true, `Input #${i} should be allowed`);
+    } else {
+      assert.equal(res.allowed, false, `Input #${i} (>200 in 5s) must be blocked`);
+    }
+    if (res.report) {
+      reportCount += 1;
+      capturedViolation = res.report.violationType;
+      assert.ok(
+        res.report.signals.includes('window_200_exceeded') ||
+          res.report.violationType === 'auto_clicker_tool'
+      );
+    }
+  }
+  assert.ok(reportCount >= 1, 'Must emit at least one operator report when exceeding 200 in 5s');
+  assert.ok(capturedViolation !== null);
+
+  // After rolling 5-second window expires, inputs are allowed again
+  const afterWindow = capGuard.recordInput('normal_attack', true, t2 + RAPID_INPUT_WINDOW_MS + 100);
+  assert.equal(afterWindow.allowed, true);
+  assert.equal(afterWindow.windowCount5s, 1);
+});
+
+test('RapidInputGuard detects auto-clicker tools (untrusted events, robotic constant interval, inhuman CPS, sub-5ms bursts) and validates server report payloads', () => {
+  // (a) Untrusted synthetic DOM events
+  const synthGuard = new RapidInputGuard();
+  let synthReported = false;
+  for (let i = 0; i < 6; i += 1) {
+    const res = synthGuard.recordInput('synthetic_click', false, 300_000 + i * 120);
+    if (res.report) {
+      synthReported = true;
+      assert.equal(res.report.violationType, 'auto_clicker_tool');
+      assert.ok(res.report.signals.includes('untrusted_synthetic_events'));
+    }
+  }
+  assert.equal(synthReported, true);
+
+  // (b) Robotic fixed-interval auto-clicker (35 clicks spaced at exact 60ms)
+  const robotGuard = new RapidInputGuard();
+  let robotReported = false;
+  for (let i = 0; i < 36; i += 1) {
+    const res = robotGuard.recordInput('pointer_tap', true, 400_000 + i * 60);
+    if (res.report) {
+      robotReported = true;
+      assert.equal(res.report.violationType, 'auto_clicker_tool');
+      assert.ok(res.report.signals.includes('robotic_constant_interval'));
+    }
+  }
+  assert.equal(robotReported, true);
+
+  // (c) Sub-5ms software burst injection
+  const burstGuard = new RapidInputGuard();
+  let burstReported = false;
+  for (let i = 0; i < 15; i += 1) {
+    const res = burstGuard.recordInput('normal_attack', true, 500_000 + i * 2);
+    if (res.report) {
+      burstReported = true;
+      assert.equal(res.report.violationType, 'auto_clicker_tool');
+      assert.ok(res.report.signals.includes('sub_5ms_burst'));
+    }
+  }
+  assert.equal(burstReported, true);
+
+  // (d) Payload validation accepts valid payload and strips unsafe chars, rejects unknown signals
+  const okPayload = validateAntiCheatReportPayload({
+    violationType: 'rate_limit_exceeded',
+    signals: ['window_200_exceeded', 'unknown_fake_signal'],
+    actionType: 'normal_attack',
+    playerName: '<b>Tester</b>',
+    metrics: {
+      windowCount5s: 204,
+      peakCps: 45,
+      meanIntervalMs: 24.5,
+      stdDevMs: 6.2,
+      maxBinRatio: 0.42,
+      untrustedCount: 0,
+      sub5msCount: 0,
+    },
+  });
+  assert.equal(okPayload.valid, true);
+  assert.deepEqual(okPayload.sanitized?.signals, ['window_200_exceeded']);
+  assert.equal(okPayload.sanitized?.playerName, 'bTester/b');
+
+  const badPayload = validateAntiCheatReportPayload({
+    violationType: 'invalid_type',
+    signals: ['window_200_exceeded'],
+  });
+  assert.equal(badPayload.valid, false);
+});
+
 
 

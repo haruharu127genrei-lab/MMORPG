@@ -60,6 +60,15 @@ import {
   ServerGoogleProfileRecord,
   validatePlayerName,
 } from './src/game/playerProfile.ts';
+import {
+  ANTICHEAT_REPORT_ID_PATTERN,
+  AntiCheatReportStatus,
+  AntiCheatSignalCode,
+  OPERATOR_SHARED_ANTICHEAT_POLICY,
+  RapidInputGuard,
+  ServerAntiCheatReport,
+  validateAntiCheatReportPayload,
+} from './src/game/antiCheatGuard.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -171,6 +180,7 @@ async function startServer() {
   const adminAuthLimiter = createRateLimiter('admin_auth', 12, 15 * 60 * 1000);
   const presentsFetchLimiter = createRateLimiter('presents_fetch', 60, 5 * 60 * 1000);
   const profileSyncLimiter = createRateLimiter('profile_sync', 45, 10 * 60 * 1000);
+  const telemetryReportLimiter = createRateLimiter('telemetry_input', 30, 10 * 60 * 1000);
 
   const server = http.createServer(app);
   const wss = new WebSocketServer({
@@ -195,6 +205,7 @@ async function startServer() {
 
   const peers = new Map<string, PeerState>();
   const peerSockets = new Map<string, WebSocket>();
+  const peerWsGuards = new Map<string, RapidInputGuard>();
   const roomBossStates = new Map<string, RoomBossState>();
 
   // Dirty delta accumulators flushed at fixed 10 Hz tick to collapse N frames into 1 compact batch
@@ -1375,6 +1386,61 @@ async function startServer() {
     }
   };
 
+  // --- Confidential Operator-Only Anti-Cheat & Rapid-Input Report Store ---
+  const antiCheatReportsFilePath = path.join(__dirname, 'data', 'anticheat-reports.json');
+  const antiCheatReportsMap = new Map<string, ServerAntiCheatReport>();
+  try {
+    if (fs.existsSync(antiCheatReportsFilePath)) {
+      const parsed = JSON.parse(fs.readFileSync(antiCheatReportsFilePath, 'utf-8'));
+      const list = Array.isArray(parsed?.reports) ? parsed.reports : [];
+      for (const item of list) {
+        if (item && typeof item.id === 'string' && ANTICHEAT_REPORT_ID_PATTERN.test(item.id)) {
+          antiCheatReportsMap.set(item.id, item as ServerAntiCheatReport);
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[AntiCheat] Failed to load persisted reports:', err);
+  }
+
+  const persistAntiCheatReports = () => {
+    try {
+      const latest = Array.from(antiCheatReportsMap.values())
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .slice(0, 500);
+      atomicWriteJson(antiCheatReportsFilePath, { reports: latest });
+    } catch (err) {
+      console.error('[AntiCheat] Failed to persist reports:', err);
+    }
+  };
+
+  const appendAntiCheatReport = (
+    input: Omit<ServerAntiCheatReport, 'id' | 'status' | 'operatorNote' | 'createdAt' | 'updatedAt'>
+  ): ServerAntiCheatReport => {
+    const nowIso = new Date().toISOString();
+    const id = `acr_${Date.now().toString(36)}_${randomBytes(4).toString('hex')}`;
+    const record: ServerAntiCheatReport = {
+      ...input,
+      id,
+      status: 'open',
+      operatorNote: '',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    antiCheatReportsMap.set(id, record);
+    // Keep memory map bounded to newest 500 reports
+    if (antiCheatReportsMap.size > 550) {
+      const sortedIds = Array.from(antiCheatReportsMap.values())
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .map((r) => r.id);
+      for (const oldId of sortedIds.slice(500)) {
+        antiCheatReportsMap.delete(oldId);
+      }
+    }
+    persistAntiCheatReports();
+    return record;
+  };
+
   const broadcastCompensationNotification = (comp: ServerCompensationRecord) => {
     const payload = JSON.stringify({
       type: 'compensation:new',
@@ -1863,6 +1929,19 @@ async function startServer() {
             .filter((n) => Boolean(n && n.trim()))
         )
       ).slice(0, 60),
+      antiCheatReports: Array.from(antiCheatReportsMap.values())
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .slice(0, 150),
+      antiCheatSummary: (() => {
+        const all = Array.from(antiCheatReportsMap.values());
+        return {
+          total: all.length,
+          unresolved: all.filter((r) => r.status === 'open').length,
+          autoClickerCount: all.filter((r) => r.violationType === 'auto_clicker_tool').length,
+          rateLimitCount: all.filter((r) => r.violationType === 'rate_limit_exceeded').length,
+        };
+      })(),
+      operatorInternalPolicy: OPERATOR_SHARED_ANTICHEAT_POLICY,
       auditLog: adminAuditLog.slice(0, 40),
     });
   });
@@ -1927,6 +2006,77 @@ async function startServer() {
       `${compId} (${existing.title}) を配布取消しました`
     );
     return res.json({ ok: true, compensation: existing });
+  });
+
+  // Silent internal input telemetry ingestion (NEVER discloses detection rules or outcomes to client)
+  app.post('/api/telemetry/input-check', telemetryReportLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const validation = validateAntiCheatReportPayload(req.body);
+    if (!validation.valid || !validation.sanitized) {
+      return res.status(200).json({ ok: true });
+    }
+
+    let verifiedUid: string | null = null;
+    const authHeader = String(req.headers.authorization || '');
+    if (authHeader.startsWith('Bearer ')) {
+      const token = authHeader.slice('Bearer '.length).trim();
+      if (token && !token.startsWith('adm1.')) {
+        try {
+          const decoded = await adminAuth.verifyIdToken(token);
+          if (decoded?.uid) verifiedUid = String(decoded.uid);
+        } catch {
+          // Ignore unverified client token without exposing error
+        }
+      }
+    }
+
+    appendAntiCheatReport({
+      violationType: validation.sanitized.violationType,
+      signals: validation.sanitized.signals,
+      source: 'client',
+      actionType: validation.sanitized.actionType,
+      playerName: validation.sanitized.playerName,
+      playerUid: verifiedUid,
+      clientIp: getClientIp(req),
+      metrics: validation.sanitized.metrics,
+    });
+
+    return res.status(200).json({ ok: true });
+  });
+
+  // Admin-only status update for confidential anti-cheat reports
+  app.post('/api/admin/anticheat/:reportId/status', requireAdminAuth, (req: AdminRequest, res) => {
+    const reportId = String(req.params.reportId || '').trim();
+    if (!ANTICHEAT_REPORT_ID_PATTERN.test(reportId)) {
+      return res.status(400).json({ ok: false, error: '報告IDの形式が不正です。' });
+    }
+    const existing = antiCheatReportsMap.get(reportId);
+    if (!existing) {
+      return res.status(404).json({ ok: false, error: '指定された報告が見つかりません。' });
+    }
+    const rawStatus = String(req.body?.status || '').trim();
+    const validStatuses: AntiCheatReportStatus[] = ['open', 'reviewed', 'actioned', 'dismissed'];
+    if (!validStatuses.includes(rawStatus as AntiCheatReportStatus)) {
+      return res.status(400).json({ ok: false, error: 'ステータス指定が不正です。' });
+    }
+    const operatorNote = String(req.body?.operatorNote ?? existing.operatorNote)
+      .replace(/[\r\n\t<>"'`\u0000-\u001f\u007f]/g, '')
+      .trim()
+      .slice(0, 200);
+
+    existing.status = rawStatus as AntiCheatReportStatus;
+    existing.operatorNote = operatorNote;
+    existing.updatedAt = new Date().toISOString();
+    antiCheatReportsMap.set(reportId, existing);
+    persistAntiCheatReports();
+
+    appendAdminAudit(
+      req.adminActor || 'admin',
+      'ANTICHEAT_REPORT_UPDATED',
+      `${reportId} (${existing.playerName}) -> ${existing.status}${operatorNote ? ` / ${operatorNote}` : ''}`
+    );
+
+    return res.json({ ok: true, report: existing });
   });
 
   app.post('/api/admin/cashouts/:cashoutId/decision', requireAdminAuth, (req: AdminRequest, res) => {
@@ -2240,6 +2390,12 @@ async function startServer() {
 
   wss.on('connection', (ws: WebSocket, request: http.IncomingMessage) => {
     const peerId = 'adv_' + Math.random().toString(36).substring(2, 9);
+    const wsClientIp =
+      String(request.headers['x-forwarded-for'] || '')
+        .split(',')[0]
+        .trim() ||
+      request.socket.remoteAddress ||
+      'unknown';
     let initialRoom = 'world-1';
     try {
       const reqUrl = new URL(request.url || '/ws', 'http://localhost');
@@ -2266,6 +2422,7 @@ async function startServer() {
     };
     peers.set(peerId, initialPeer);
     peerSockets.set(peerId, ws);
+    peerWsGuards.set(peerId, new RapidInputGuard());
 
     // Send initial authoritative room snapshot to connecting client
     ws.send(
@@ -2511,6 +2668,30 @@ async function startServer() {
           }
         } else if (msgType === 'action') {
           curPeer.updatedAt = now;
+          const wsGuard = peerWsGuards.get(peerId);
+          if (wsGuard) {
+            const wsCheck = wsGuard.recordInput('ws_action', true, now);
+            if (wsCheck.report) {
+              const mergedSignals: AntiCheatSignalCode[] =
+                wsCheck.report.violationType === 'rate_limit_exceeded'
+                  ? Array.from(new Set([...wsCheck.report.signals, 'server_ws_rate_exceeded']))
+                  : wsCheck.report.signals;
+              appendAntiCheatReport({
+                violationType: wsCheck.report.violationType,
+                signals: mergedSignals,
+                source: 'server_ws',
+                actionType: 'ws_action',
+                playerName: curPeer.name || '冒険者',
+                playerUid: null,
+                clientIp: wsClientIp,
+                metrics: wsCheck.report.metrics,
+              });
+            }
+            if (!wsCheck.allowed) {
+              // Silently drop excess rapid actions beyond 200 / 5s without informing client
+              return;
+            }
+          }
           const ax = Number.isFinite(Number(packet.x)) ? quantizeCoord(Number(packet.x)) : curPeer.x;
           const ay = Number.isFinite(Number(packet.y)) ? quantizeCoord(Number(packet.y)) : curPeer.y;
           const az = Number.isFinite(Number(packet.z)) ? quantizeCoord(Number(packet.z)) : curPeer.z;
@@ -2685,6 +2866,7 @@ async function startServer() {
       }
       peers.delete(peerId);
       peerSockets.delete(peerId);
+      peerWsGuards.delete(peerId);
       if (leaving) {
         broadcastToRoom(leaving.roomId, {
           type: 'peer:left',

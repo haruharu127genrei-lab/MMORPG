@@ -244,6 +244,11 @@ import {
   validatePlayerName,
 } from './game/playerProfile';
 import {
+  AntiCheatClientReportPayload,
+  REPORT_DEBOUNCE_MS,
+  RapidInputGuard,
+} from './game/antiCheatGuard';
+import {
   BILLING_CATALOG,
   BillingOrderRecord,
   applyBillingRewardsToPlayer,
@@ -2640,12 +2645,121 @@ export default function App() {
     setGameState('playing');
   }, []);
 
+  // Silent internal rapid-input guard (no user-facing output)
+  const combatRapidGuardRef = useRef<RapidInputGuard>(new RapidInputGuard());
+  const domRapidGuardRef = useRef<RapidInputGuard>(new RapidInputGuard());
+  const lastDomInputTrustedRef = useRef<{ trusted: boolean; ts: number }>({
+    trusted: true,
+    ts: 0,
+  });
+  const lastSilentReportSentRef = useRef<Record<'auto_clicker_tool' | 'rate_limit_exceeded', number>>({
+    auto_clicker_tool: 0,
+    rate_limit_exceeded: 0,
+  });
+
+  const sendSilentInputReport = useCallback(
+    (report: Omit<AntiCheatClientReportPayload, 'playerName'>) => {
+      const now = Date.now();
+      const lastAt = lastSilentReportSentRef.current[report.violationType] || 0;
+      if (now - lastAt < REPORT_DEBOUNCE_MS) return;
+      lastSilentReportSentRef.current[report.violationType] = now;
+
+      const payload: AntiCheatClientReportPayload = {
+        ...report,
+        playerName: playerRef.current.name || '冒険者',
+      };
+
+      void (async () => {
+        try {
+          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+          if (auth?.currentUser) {
+            const idToken = await auth.currentUser.getIdToken().catch(() => null);
+            if (idToken) {
+              headers.Authorization = `Bearer ${idToken}`;
+            }
+          }
+          await fetch('/api/telemetry/input-check', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(payload),
+            keepalive: true,
+          });
+        } catch {
+          // Silently ignore network errors
+        }
+      })();
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (gameState !== 'playing' || hiddenAdminConsoleOpen) return;
+
+    const isEditableTarget = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+    };
+
+    const handleDomInput = (actionType: string, e: Event) => {
+      const trusted = Boolean(e.isTrusted);
+      lastDomInputTrustedRef.current = { trusted, ts: Date.now() };
+      const res = domRapidGuardRef.current.recordInput(actionType, trusted);
+      if (res.report) {
+        sendSilentInputReport(res.report);
+      }
+      if (!res.allowed) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+
+    const onPointerDownCapture = (e: PointerEvent) => {
+      if (isEditableTarget(e.target)) return;
+      handleDomInput('pointer_tap', e);
+    };
+
+    const onKeyDownCapture = (e: KeyboardEvent) => {
+      if (e.repeat || isEditableTarget(e.target)) return;
+      if (e.key === 'Shift' || e.key === 'Control' || e.key === 'Alt' || e.key === 'Meta') return;
+      handleDomInput('key_press', e);
+    };
+
+    const onClickCapture = (e: MouseEvent) => {
+      // Only capture synthetic script clicks here to avoid double-counting genuine pointerdown+click
+      if (e.isTrusted || isEditableTarget(e.target)) return;
+      handleDomInput('synthetic_click', e);
+    };
+
+    window.addEventListener('pointerdown', onPointerDownCapture, true);
+    window.addEventListener('keydown', onKeyDownCapture, true);
+    window.addEventListener('click', onClickCapture, true);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDownCapture, true);
+      window.removeEventListener('keydown', onKeyDownCapture, true);
+      window.removeEventListener('click', onClickCapture, true);
+    };
+  }, [gameState, hiddenAdminConsoleOpen, sendSilentInputReport]);
+
   // Unified Skill & 0-Cooldown Normal Attack + Command Combo Detection
   const useSkill = useCallback(
     (skill: SkillDefinition) => {
       if (gameState !== 'playing') return;
       const p = playerRef.current;
       if (p.hp <= 0) return;
+
+      const recentDom = lastDomInputTrustedRef.current;
+      const isTrustedInput = Date.now() - recentDom.ts <= 80 ? recentDom.trusted : true;
+      const guardRes = combatRapidGuardRef.current.recordInput(
+        skill.id === NORMAL_ATTACK_SKILL.id ? 'normal_attack' : `skill_${skill.key}`,
+        isTrustedInput
+      );
+      if (guardRes.report) {
+        sendSilentInputReport(guardRes.report);
+      }
+      if (!guardRes.allowed) {
+        return;
+      }
 
       const effStats = getEffectiveSkillStats(p, skill);
 
@@ -2864,7 +2978,7 @@ export default function App() {
         }
       }
     },
-    [gameState, addChat, pushDamagePopup]
+    [gameState, addChat, pushDamagePopup, sendSilentInputReport]
   );
 
   const handleNormalAttack = useCallback(() => {
