@@ -65,6 +65,7 @@ import {
   RapidInputGuard,
   validateAntiCheatReportPayload,
 } from './antiCheatGuard';
+import { detectIOSBrowserEnvironment } from '../hooks/usePWAInstall';
 import {
   PLAYER_NAME_MAX_LENGTH,
   buildLinkedGoogleAccountRecord,
@@ -619,6 +620,73 @@ test('RapidInputGuard detects auto-clicker tools (untrusted events, robotic cons
   });
   assert.equal(badPayload.valid, false);
 });
+
+test('detectIOSBrowserEnvironment distinguishes Safari vs Discord/LINE/X in-app browsers and standalone mode', () => {
+  // 1. iPhone Safari (browser mode -> auto-show Safari Add to Home Screen guide)
+  const iphoneSafariUA =
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
+  const safariRes = detectIOSBrowserEnvironment(iphoneSafariUA, 5, false);
+  assert.equal(safariRes.isIOS, true);
+  assert.equal(safariRes.iosBrowserKind, 'safari');
+  assert.equal(safariRes.isIOSInAppBrowser, false);
+  assert.equal(safariRes.shouldShowIOSInstallBanner, true);
+
+  // 2. iPhone Safari launched from Home Screen (standalone -> NEVER show banner)
+  const standaloneRes = detectIOSBrowserEnvironment(iphoneSafariUA, 5, true);
+  assert.equal(standaloneRes.isIOS, true);
+  assert.equal(standaloneRes.isStandalone, true);
+  assert.equal(standaloneRes.shouldShowIOSInstallBanner, false);
+
+  // 3. Discord in-app browser on iOS
+  const discordRes = detectIOSBrowserEnvironment(
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Discord/250.0',
+    5,
+    false
+  );
+  assert.equal(discordRes.isIOS, true);
+  assert.equal(discordRes.iosBrowserKind, 'in_app');
+  assert.equal(discordRes.isIOSInAppBrowser, true);
+  assert.equal(discordRes.inAppBrowserName, 'Discord');
+  assert.equal(discordRes.shouldShowIOSInstallBanner, true);
+
+  // 4. LINE in-app browser on iOS
+  const lineRes = detectIOSBrowserEnvironment(
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 17_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Safari Line/14.10.0',
+    5,
+    false
+  );
+  assert.equal(lineRes.isIOSInAppBrowser, true);
+  assert.equal(lineRes.inAppBrowserName, 'LINE');
+
+  // 5. X (Twitter) in-app browser on iOS
+  const xRes = detectIOSBrowserEnvironment(
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 17_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/21G80 Twitter for iPhone',
+    5,
+    false
+  );
+  assert.equal(xRes.isIOSInAppBrowser, true);
+  assert.equal(xRes.inAppBrowserName, 'X (Twitter)');
+
+  // 6. iPadOS desktop-mode Safari (Macintosh UA + touch points > 1)
+  const ipadDesktopRes = detectIOSBrowserEnvironment(
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15',
+    5,
+    false
+  );
+  assert.equal(ipadDesktopRes.isIOS, true);
+  assert.equal(ipadDesktopRes.iosBrowserKind, 'safari');
+  assert.equal(ipadDesktopRes.shouldShowIOSInstallBanner, true);
+
+  // 7. Android Chrome & Desktop Chrome -> never show iOS banner
+  const androidRes = detectIOSBrowserEnvironment(
+    'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36',
+    5,
+    false
+  );
+  assert.equal(androidRes.isIOS, false);
+  assert.equal(androidRes.shouldShowIOSInstallBanner, false);
+});
+
 
 
 

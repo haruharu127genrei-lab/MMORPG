@@ -155,9 +155,9 @@ export const MobileTouchControls: React.FC<MobileTouchControlsProps> = ({
       data-testid="mobile-touch-controls"
       style={{
         opacity: settings.opacity,
-        paddingLeft: `${settings.sideInsetPx}px`,
-        paddingRight: `${settings.sideInsetPx}px`,
-        paddingBottom: `${settings.bottomOffsetPx}px`,
+        paddingLeft: `calc(${settings.sideInsetPx}px + env(safe-area-inset-left, 0px))`,
+        paddingRight: `calc(${settings.sideInsetPx}px + env(safe-area-inset-right, 0px))`,
+        paddingBottom: `calc(${settings.bottomOffsetPx}px + env(safe-area-inset-bottom, 0px))`,
       }}
       className={`w-full flex items-end justify-between pointer-events-none select-none gap-2 ${
         isLeftHanded ? 'flex-row-reverse' : 'flex-row'

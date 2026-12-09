@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { CheckCircle2, LogOut, SlidersHorizontal, UserCheck } from 'lucide-react';
-import { PWAInstallButton } from './PWAControls';
+import { CheckCircle2, LogOut, SlidersHorizontal, Smartphone, UserCheck } from 'lucide-react';
+import { IOSInstallGuideModal, PWAInstallButton } from './PWAControls';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import type { LinkedGoogleAccountRecord } from '../game/rules';
 import {
@@ -77,8 +77,17 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   settingsOpen = false,
   controlHintText,
 }) => {
-  const { isTouchDevice, isPortrait, enterLandscapeFullscreen } = usePWAInstall();
+  const {
+    isTouchDevice,
+    isPortrait,
+    isIOS,
+    isInstalled,
+    isIOSInAppBrowser,
+    inAppBrowserName,
+    enterLandscapeFullscreen,
+  } = usePWAInstall();
   const [portraitTipDismissed, setPortraitTipDismissed] = useState(false);
+  const [iosGuideOpen, setIosGuideOpen] = useState(false);
   const [draftName, setDraftName] = useState<string>(() =>
     nameRegistered ? initialPlayerName : ''
   );
@@ -143,7 +152,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-30 flex flex-col justify-between p-4 sm:p-8 md:p-12 overflow-y-auto pointer-events-auto"
+      className="fixed inset-0 z-30 flex flex-col justify-between p-4 sm:p-8 md:p-12 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] overflow-y-auto pointer-events-auto"
       style={{
         background:
           'linear-gradient(90deg, rgba(6, 10, 22, 0.90) 0%, rgba(6, 10, 22, 0.66) 52%, rgba(6, 10, 22, 0.22) 100%)',
@@ -398,6 +407,20 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               <span>操作・初期設定</span>
             </button>
           )}
+          {isIOS && !isInstalled && (
+            <button
+              type="button"
+              data-testid="title-ios-pwa-guide-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                setIosGuideOpen(true);
+              }}
+              className="min-h-[44px] px-4 py-2.5 rounded-lg border border-amber-400/80 bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 font-extrabold text-xs sm:text-sm tracking-wide transition cursor-pointer shadow-lg whitespace-nowrap shrink-0 inline-flex items-center gap-1.5"
+            >
+              <Smartphone className="w-4 h-4 shrink-0" />
+              <span>iPhoneでアプリとして遊ぶ手順</span>
+            </button>
+          )}
           <PWAInstallButton />
         </div>
       </div>
@@ -407,6 +430,13 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         {controlHintText ||
           'スマホ: 横画面フルスクリーン推奨 · 左スティック移動 · 画面ドラッグ視点回転 · タップ攻撃 / PC: WASD · Shift · Space · 1–4 スキル'}
       </div>
+
+      <IOSInstallGuideModal
+        open={iosGuideOpen}
+        onClose={() => setIosGuideOpen(false)}
+        isInAppBrowser={isIOSInAppBrowser}
+        inAppBrowserName={inAppBrowserName}
+      />
     </div>
   );
 };

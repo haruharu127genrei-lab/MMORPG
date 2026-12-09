@@ -311,7 +311,7 @@ import {
   WeeklyRewardCelebrationOverlay,
   WeeklyRewardClaimRevealPayload,
 } from './components/WeeklyRewardPreview';
-import { OfflineIndicator } from './components/PWAControls';
+import { IOSHomeScreenGuideBanner, OfflineIndicator } from './components/PWAControls';
 import {
   MobileTouchControls,
   MobileContextAction,
@@ -2734,10 +2734,21 @@ export default function App() {
     window.addEventListener('pointerdown', onPointerDownCapture, true);
     window.addEventListener('keydown', onKeyDownCapture, true);
     window.addEventListener('click', onClickCapture, true);
+
+    // Prevent accidental iOS Safari pinch-zoom gestures during multi-touch 3D gameplay
+    const onIOSGesture = (e: Event) => {
+      if (isEditableTarget(e.target)) return;
+      e.preventDefault();
+    };
+    document.addEventListener('gesturestart', onIOSGesture, { passive: false });
+    document.addEventListener('gesturechange', onIOSGesture, { passive: false });
+
     return () => {
       window.removeEventListener('pointerdown', onPointerDownCapture, true);
       window.removeEventListener('keydown', onKeyDownCapture, true);
       window.removeEventListener('click', onClickCapture, true);
+      document.removeEventListener('gesturestart', onIOSGesture);
+      document.removeEventListener('gesturechange', onIOSGesture);
     };
   }, [gameState, hiddenAdminConsoleOpen, sendSilentInputReport]);
 
@@ -7204,6 +7215,7 @@ export default function App() {
         onDismiss={handleDismissAchievement}
       />
       <OfflineIndicator />
+      <IOSHomeScreenGuideBanner />
 
       {/* 1. Isolated 3D WebGL Canvas */}
       <WorldCanvas
@@ -7464,7 +7476,7 @@ export default function App() {
 
       {/* 3. Playing HUD Layer (Clean, High-Contrast, Non-Obstructive Layout) */}
       {gameState !== 'title' && (
-        <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between p-1.5 sm:p-3 pt-[max(0.35rem,env(safe-area-inset-top))] pb-[max(0.35rem,env(safe-area-inset-bottom))] overflow-hidden">
+        <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between p-1.5 sm:p-3 pt-[max(0.35rem,env(safe-area-inset-top))] pb-[max(0.35rem,env(safe-area-inset-bottom))] pl-[max(0.375rem,env(safe-area-inset-left))] pr-[max(0.375rem,env(safe-area-inset-right))] overflow-hidden">
           {/* ================= TOP BAR: CLEAR ON SMARTPHONES, FULL 3-COLUMN HUD ON DESKTOP ================= */}
           {isMobileHud ? (
             <div
