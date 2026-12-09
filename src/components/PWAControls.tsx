@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useRef } from 'react';
-import QRCode from 'qrcode';
 import { usePWAInstall, useOnlineStatus } from '../hooks/usePWAInstall';
 import { CloudSaveSlotSummary } from '../components/GameModals';
 
@@ -390,9 +389,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   } = usePWAInstall();
   const [showModal, setShowModal] = useState(false);
   const [showIOSGuideModal, setShowIOSGuideModal] = useState(false);
-  const [activeTab, setActiveTab] = useState<'install' | 'ios' | 'apk' | 'qr' | 'migration'>('install');
-  const [qrMode, setQrMode] = useState<'app' | 'apk'>('app');
-  const [qrDataUrl, setQrDataUrl] = useState('');
+  const [activeTab, setActiveTab] = useState<'install' | 'ios' | 'apk' | 'migration'>('install');
   const [importStatus, setImportStatus] = useState<string | null>(null);
   const [feedbackNotice, setFeedbackNotice] = useState<string | null>(null);
   const [apkInfo, setApkInfo] = useState<ApkInfoResponse | null>(null);
@@ -401,7 +398,6 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
-  const currentUrl = typeof window !== 'undefined' ? window.location.href : '';
 
   const resolvedApkDownloadUrl =
     apkInfo?.available && apkInfo.downloadUrl
@@ -441,23 +437,6 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
       cancelled = true;
     };
   }, [showModal]);
-
-  useEffect(() => {
-    if (!showModal || activeTab !== 'qr') return;
-    const targetUrl =
-      qrMode === 'apk' && resolvedApkDownloadUrl ? resolvedApkDownloadUrl : currentUrl;
-    if (!targetUrl) return;
-    QRCode.toDataURL(targetUrl, {
-      width: 240,
-      margin: 2,
-      color: {
-        dark: '#0f172a',
-        light: '#ffffff',
-      },
-    })
-      .then((url) => setQrDataUrl(url))
-      .catch(() => {});
-  }, [showModal, activeTab, qrMode, currentUrl, resolvedApkDownloadUrl]);
 
   const showTemporaryNotice = (message: string) => {
     setFeedbackNotice(message);
@@ -582,11 +561,13 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
           e.currentTarget.blur();
           if (isIOS && !isInstalled) {
             setActiveTab('ios');
+          } else if (isAndroid && !isInstalled) {
+            setActiveTab('apk');
           }
           setShowModal(true);
         }}
         className={baseButtonClass}
-        title="スマホへのアプリ導入（iPhoneホーム画面追加 / Android WebAPK・APK / QRコード / セーブ移行）"
+        title="スマホへのアプリ導入（iPhoneホーム画面追加 / Android APK / セーブ移行）"
       >
         <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
           <path
@@ -629,18 +610,17 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
               </button>
             </div>
 
-            {/* Segmented Navigation Tabs */}
+            {/* Segmented Navigation Tabs (4 Tabs: Instant, iPhone/iPad, Android APK, Save Migration) */}
             <div
               role="tablist"
               aria-label="スマホ導入メニュー"
-              className="grid grid-cols-3 sm:grid-cols-5 gap-1 mb-4 bg-slate-950 p-1 rounded-xl border border-slate-800"
+              className="grid grid-cols-2 sm:grid-cols-4 gap-1 mb-4 bg-slate-950 p-1 rounded-xl border border-slate-800"
             >
               {(
                 [
                   { id: 'install', label: '即時導入' },
                   { id: 'ios', label: 'iPhone / iPad' },
                   { id: 'apk', label: 'Android APK' },
-                  { id: 'qr', label: 'QRコード' },
                   { id: 'migration', label: 'セーブ移行' },
                 ] as const
               ).map((tab) => (
@@ -671,26 +651,17 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
               </div>
             )}
 
-            {/* Tab 1: Instant PWA / WebAPK Install */}
+            {/* Tab 1: Instant PWA / Browser Fullscreen Guide */}
             {activeTab === 'install' && (
               <div className="space-y-4 text-sm text-slate-200 leading-relaxed">
                 <p className="text-xs sm:text-sm text-slate-200">
-                  ホーム画面へ追加（PWA）するだけで、ストア経由のダウンロード不要でアドレスバーなしの<strong>全画面アプリ</strong>として快適に遊べます。
+                  ホーム画面へ追加（PWA）するだけで、アドレスバーなしの<strong>全画面アプリ</strong>として快適に遊べます。Android端末のAPK導入は<strong>「Android APK」タブ</strong>から実行できます。
                 </p>
 
                 {isInstalled ? (
                   <div className="rounded-xl border border-emerald-500/50 bg-emerald-950/40 p-3.5 text-xs text-emerald-200">
                     アプリとしてインストール済みです。このまま全画面で快適にプレイできます。
                   </div>
-                ) : isInstallable ? (
-                  <button
-                    type="button"
-                    data-testid="pwa-direct-install-btn"
-                    onClick={() => void install()}
-                    className="w-full min-h-[48px] rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 py-3 px-4 text-sm font-extrabold transition cursor-pointer shadow-lg whitespace-nowrap"
-                  >
-                    今すぐスマホへインストール（WebAPK）
-                  </button>
                 ) : isIOS ? (
                   <div className="rounded-xl border border-sky-500/50 bg-sky-950/35 p-3.5 space-y-3 text-xs text-slate-200">
                     <div className="font-extrabold text-amber-300">
@@ -714,15 +685,23 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                     </button>
                   </div>
                 ) : (
-                  <div className="rounded-xl border border-slate-800 bg-slate-950/90 p-3.5 space-y-2 text-xs text-slate-300">
+                  <div className="rounded-xl border border-slate-800 bg-slate-950/90 p-3.5 space-y-3 text-xs text-slate-300">
                     <div className="font-bold text-sky-300">
-                      {isAndroid ? 'Android Chrome での導入手順' : 'スマホブラウザでの導入手順'}
+                      端末別のアプリ導入先
                     </div>
                     <ol className="list-decimal list-inside space-y-1">
-                      <li>Android Chrome：右上メニュー（︙）→「アプリをインストール」または「ホーム画面に追加」</li>
-                      <li>iPhone Safari：下部の共有ボタン（□に↑）→「ホーム画面に追加」</li>
+                      <li>Android の方：上の「Android APK」タブから APK / WebAPK をダウンロード・導入できます。</li>
+                      <li>iPhone / iPad の方：Safari下部の共有ボタン（□に↑）→「ホーム画面に追加」</li>
                       <li>ホーム画面の「Aetheria」アイコンから全画面で起動できます。</li>
                     </ol>
+                    <button
+                      type="button"
+                      data-testid="jump-to-android-apk-tab-btn"
+                      onClick={() => setActiveTab('apk')}
+                      className="w-full min-h-[44px] rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 px-4 py-2.5 text-xs sm:text-sm font-extrabold transition cursor-pointer shadow-lg"
+                    >
+                      Android APK タブを開いてダウンロード・導入する →
+                    </button>
                   </div>
                 )}
 
@@ -817,6 +796,26 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                   <span>Standalone Landscape</span>
                 </div>
 
+                {/* Direct Android APK & Instant Android WebAPK Download */}
+                {isInstallable && !isInstalled && (
+                  <div className="rounded-xl border border-amber-400/60 bg-amber-950/25 p-4 space-y-2.5">
+                    <div className="text-sm font-extrabold text-amber-300">
+                      Android アプリ即時ダウンロード（WebAPK）
+                    </div>
+                    <p className="text-xs text-slate-200">
+                      ワンタップでAndroid端末へ全画面アプリ（WebAPK）をインストールできます。
+                    </p>
+                    <button
+                      type="button"
+                      data-testid="pwa-direct-install-btn"
+                      onClick={() => void install()}
+                      className="w-full min-h-[48px] rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 py-3 px-4 text-sm font-extrabold transition cursor-pointer shadow-lg whitespace-nowrap"
+                    >
+                      Android アプリを今すぐダウンロード・導入（WebAPK）
+                    </button>
+                  </div>
+                )}
+
                 {apkLoading ? (
                   <div className="rounded-xl border border-slate-800 bg-slate-950 p-4 text-xs text-slate-400">
                     配布用 Android APK の状態を確認中...
@@ -829,7 +828,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                   <div className="rounded-xl border border-emerald-500/50 bg-emerald-950/30 p-4 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-sm font-bold text-emerald-300">
-                        配布用 Android APK ダウンロード可能
+                        配布用 Android APK（.apk）ダウンロード可能
                       </span>
                       {apkInfo?.fileSizeBytes ? (
                         <span className="text-xs font-mono tabular-nums text-slate-300">
@@ -852,10 +851,10 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                 ) : (
                   <div className="rounded-xl border border-slate-800 bg-slate-950/90 p-3.5 space-y-2 text-xs text-slate-300">
                     <div className="font-bold text-amber-300">
-                      実ファイル .apk の生成・配布キット設定済み
+                      Android Chrome からのアプリ導入 ＆ 実ファイル .apk 生成キット
                     </div>
                     <p>
-                      現在このサーバーには署名済み `.apk` が未配置のため、下の2通りの方法でAndroid実機用 `.apk` を作成できます。生成した `.apk` を配置するか環境変数 <code className="font-mono text-sky-300">ANDROID_APK_URL</code> を設定すると、この画面に直接ダウンロードボタンが自動表示されます。
+                      Android Chrome の右上メニュー（︙）→「アプリをインストール」でそのまま WebAPK を導入できます。また、署名済み `.apk` を配置するか環境変数 <code className="font-mono text-sky-300">ANDROID_APK_URL</code> を設定すると、この画面に直接 `.apk` ダウンロードボタンが自動表示されます。
                     </p>
                   </div>
                 )}
@@ -894,59 +893,6 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                   <p>
                     リポジトリ内に横画面ロック設定済みの Capacitor 構成と <span className="font-mono text-slate-100">Build Android APK</span> ワークフローを追加済みです。
                   </p>
-                </div>
-              </div>
-            )}
-
-            {/* Tab 4: QR Code */}
-            {activeTab === 'qr' && (
-              <div className="flex flex-col items-center space-y-4 text-center">
-                {resolvedApkDownloadUrl && (
-                  <div className="inline-flex flex-wrap items-center justify-center gap-1 p-1 rounded-lg bg-slate-950 border border-slate-800">
-                    <button
-                      type="button"
-                      onClick={() => setQrMode('app')}
-                      className={`min-h-[36px] px-3 py-1 rounded-md text-xs font-bold cursor-pointer whitespace-nowrap ${
-                        qrMode === 'app'
-                          ? 'bg-sky-600 text-white'
-                          : 'text-slate-400 hover:text-slate-200'
-                      }`}
-                    >
-                      iPhone / Android 起動用
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setQrMode('apk')}
-                      className={`min-h-[36px] px-3 py-1 rounded-md text-xs font-bold cursor-pointer whitespace-nowrap ${
-                        qrMode === 'apk'
-                          ? 'bg-amber-500 text-slate-950'
-                          : 'text-slate-400 hover:text-slate-200'
-                      }`}
-                    >
-                      Android APK用
-                    </button>
-                  </div>
-                )}
-                <p className="text-xs text-slate-300">
-                  {qrMode === 'apk' && resolvedApkDownloadUrl
-                    ? 'Androidスマホのカメラで読み取ると、配布用APKを直接ダウンロードできます。'
-                    : 'iPhoneやAndroidのカメラで読み取ってSafari / Chromeで開き、ホーム画面に追加すると全画面アプリとして遊べます。'}
-                </p>
-                <div className="bg-white p-3 rounded-2xl shadow-xl border-4 border-amber-400/80">
-                  {qrDataUrl ? (
-                    <img
-                      src={qrDataUrl}
-                      alt="スマホ導入用QRコード"
-                      className="w-52 h-52 block"
-                    />
-                  ) : (
-                    <div className="w-52 h-52 flex items-center justify-center text-slate-900 font-bold text-xs">
-                      QRコード生成中...
-                    </div>
-                  )}
-                </div>
-                <div className="text-[11px] text-slate-400 font-mono break-all max-w-sm">
-                  {qrMode === 'apk' && resolvedApkDownloadUrl ? resolvedApkDownloadUrl : currentUrl}
                 </div>
               </div>
             )}

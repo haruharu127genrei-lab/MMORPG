@@ -136,6 +136,7 @@ import { MonsterDetailPopup } from './MonsterDetailPopup';
 export type ActiveModalType =
   | 'party'
   | 'blacksmith'
+  | 'gacha'
   | 'skills'
   | 'life'
   | 'titles'
@@ -235,6 +236,7 @@ interface GameModalsProps {
   onExchangeShard: (offer: ShardExchangeOffer, slot: EquipmentSlot) => void;
   onChangeSkillSlot: (slot: '1' | '2' | '3' | '4', skillId: string) => void;
   onEnhanceSkill: (skillId: string) => void;
+  onLearnSkillBook: (skillId: string) => void;
   onSaveEquipmentPreset: (slotIndex: 1 | 2 | 3) => void;
   onApplyEquipmentPreset: (slotIndex: 1 | 2 | 3) => PresetSwitchToast | null;
   onUpdateAutoSellSettings: (settings: AutoSellSettings) => void;
@@ -439,6 +441,7 @@ const GameModalsInner: React.FC<GameModalsProps> = ({
   onExchangeShard,
   onChangeSkillSlot,
   onEnhanceSkill,
+  onLearnSkillBook,
   onSaveEquipmentPreset,
   onApplyEquipmentPreset,
   onUpdateAutoSellSettings,
@@ -552,8 +555,8 @@ const GameModalsInner: React.FC<GameModalsProps> = ({
   onClaimDailyMission,
 }) => {
   const [blacksmithTab, setBlacksmithTab] = useState<
-    'rarity' | 'enchant' | 'exchange' | 'refine' | 'craft_gear'
-  >('rarity');
+    'craft_gear' | 'enchant' | 'exchange' | 'refine'
+  >('craft_gear');
   const [refineSlot, setRefineSlot] = useState<EquipmentSlot>('weapon');
   const [craftSlot, setCraftSlot] = useState<EquipmentSlot>('weapon');
   const [selectedForgeTier, setSelectedForgeTier] = useState<ForgeCraftTierId>('standard');
@@ -747,26 +750,23 @@ const GameModalsInner: React.FC<GameModalsProps> = ({
             </button>
           </div>
         )}
-      {/* 【鍛冶精錬 & 11段階レアリティ装備・エンチャント・分解・交換】古代の鍛冶炉 */}
+      {/* 【鍛冶炉専用】装備クラフト・エンチャント・分解交換・精錬（ガチャは別画面に分離） */}
       {activeModal === 'blacksmith' && (() => {
         const eqBonuses = computeEquipmentBonuses(player);
         const bagItems = player.equipmentBag || [];
         const shards = player.equipShards || 0;
-        const normalCost = getEquipmentGachaCost(false, difficulty);
-        const highCost = getEquipmentGachaCost(true, difficulty);
-        const normalProbs = getRarityProbabilities('elite');
-        const highProbs = getRarityProbabilities('boss');
 
         return (
           <div
             role="dialog"
-            aria-label="古代の鍛冶炉・武具精錬＆レアリティ装備鑑定"
+            aria-label="古代の鍛冶炉・装備クラフト＆エンチャント・分解交換・精錬"
+            data-testid="blacksmith-modal"
             className="bg-slate-950/95 border border-amber-500/60 rounded-xl p-4 sm:p-5 w-[660px] max-w-[96vw] max-h-[88vh] flex flex-col shadow-2xl"
           >
             <div className="flex justify-between items-center border-b border-slate-800 pb-2.5 mb-2.5 shrink-0">
               <div>
                 <h3 className="font-bold text-base text-amber-400">
-                  古代の鍛冶炉・6部位装備強化 (+{MAX_GEAR_ENHANCE_LV}) ＆ エンチャント・分解交換所
+                  古代の鍛冶炉・装備クラフト ＆ エンチャント・分解交換・精錬 (+{MAX_GEAR_ENHANCE_LV})
                 </h3>
                 <p className="text-[11px] text-slate-400 font-mono-num">
                   所持金: <span className="text-amber-300 font-bold">{player.gold.toLocaleString()} G</span> · 精錬魔石: <span className="text-purple-300 font-bold">{player.stones}</span> · 星辰の装備結晶: <span className="text-cyan-300 font-bold">{shards} 個</span>
@@ -835,19 +835,8 @@ const GameModalsInner: React.FC<GameModalsProps> = ({
               </div>
             </div>
 
-            {/* 5 Sub-Tabs: Gacha & Bag | Direct Gear Craft | Enchant | Dismantle & Exchange | +100 Refine & Evolve */}
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 mb-2.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => setBlacksmithTab('rarity')}
-                className={`py-2 px-2 rounded-lg text-[11px] font-bold cursor-pointer transition ${
-                  blacksmithTab === 'rarity'
-                    ? 'bg-amber-500 text-slate-950'
-                    : 'bg-slate-900 text-slate-300 hover:bg-slate-800 border border-slate-800'
-                }`}
-              >
-                🔮 ガチャ・バッグ ({bagItems.length})
-              </button>
+            {/* 4 Sub-Tabs ONLY: Gear Craft | Enchant | Dismantle & Exchange | Refine */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 mb-2.5 shrink-0">
               <button
                 type="button"
                 data-testid="blacksmith-tab-craft"
@@ -862,6 +851,7 @@ const GameModalsInner: React.FC<GameModalsProps> = ({
               </button>
               <button
                 type="button"
+                data-testid="blacksmith-tab-enchant"
                 onClick={() => setBlacksmithTab('enchant')}
                 className={`py-2 px-2 rounded-lg text-[11px] font-bold cursor-pointer transition ${
                   blacksmithTab === 'enchant'
@@ -873,6 +863,7 @@ const GameModalsInner: React.FC<GameModalsProps> = ({
               </button>
               <button
                 type="button"
+                data-testid="blacksmith-tab-exchange"
                 onClick={() => setBlacksmithTab('exchange')}
                 className={`py-2 px-2 rounded-lg text-[11px] font-bold cursor-pointer transition ${
                   blacksmithTab === 'exchange'
@@ -884,6 +875,7 @@ const GameModalsInner: React.FC<GameModalsProps> = ({
               </button>
               <button
                 type="button"
+                data-testid="blacksmith-tab-refine"
                 onClick={() => setBlacksmithTab('refine')}
                 className={`py-2 px-2 rounded-lg text-[11px] font-bold cursor-pointer transition ${
                   blacksmithTab === 'refine'
@@ -896,176 +888,6 @@ const GameModalsInner: React.FC<GameModalsProps> = ({
             </div>
 
             <div className="overflow-y-auto space-y-2.5 pr-1 flex-1">
-              {blacksmithTab === 'rarity' && (
-                <>
-                  {/* Gacha / Appraisal Box with Difficulty-Scaled Pricing & Exact Probability Table */}
-                  <div className="bg-slate-900 border border-amber-500/40 p-3 rounded-xl">
-                    <div className="flex justify-between items-center mb-1.5">
-                      <span className="text-xs font-bold text-amber-300">
-                        11段階レアリティ装備ガチャ（難易度連動価格・排出確率明記）
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setShowProbTable((prev) => !prev)}
-                        className="text-[10px] text-sky-300 hover:text-sky-200 underline cursor-pointer"
-                      >
-                        {showProbTable ? '確率表を隠す' : '排出確率表を表示'}
-                      </button>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mb-2.5">
-                      <button
-                        type="button"
-                        onClick={() => onAppraiseEquipment(false)}
-                        className="py-2.5 px-3 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs cursor-pointer text-left"
-                      >
-                        <div className="flex justify-between items-center">
-                          <span>🔮 通常装備ガチャ</span>
-                          <span className="font-mono-num text-amber-200">
-                            {normalCost.goldCost.toLocaleString()} G + 魔石{normalCost.stoneCost}
-                          </span>
-                        </div>
-                        <div className="text-[10px] font-normal text-sky-100 mt-0.5">
-                          E〜レジェンド抽選（高難度ほど鑑定費変動）
-                        </div>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onAppraiseEquipment(true)}
-                        className="py-2.5 px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs cursor-pointer text-left"
-                      >
-                        <div className="flex justify-between items-center">
-                          <span>✨ 神話覚醒ガチャ</span>
-                          <span className="font-mono-num text-slate-950">
-                            {highCost.goldCost.toLocaleString()} G + 魔石{highCost.stoneCost}
-                          </span>
-                        </div>
-                        <div className="text-[10px] font-bold text-slate-900 mt-0.5">
-                          【A以上100%確定】SSS〜レジェンド排出率大幅UP！
-                        </div>
-                      </button>
-                    </div>
-
-                    {/* Exact Drop Rate Probability Table */}
-                    {showProbTable && (
-                      <div className="bg-slate-950/90 border border-slate-800 rounded-lg p-2">
-                        <div className="text-[10px] text-slate-400 mb-1.5 flex justify-between">
-                          <span>レアリティ別 排出確率 ＆ 基本ステータス補正</span>
-                          <span className="text-amber-300">通常ガチャ / 覚醒ガチャ</span>
-                        </div>
-                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-1">
-                          {EQUIPMENT_RARITIES.map((r, i) => {
-                            const isSubOne = (normalProbs[i]?.rawPercent ?? 1) < 1;
-                            return (
-                              <div
-                                key={r.id}
-                                className={`flex items-center justify-between bg-slate-900/90 px-2 py-1 rounded border text-[10px] ${
-                                  isSubOne ? 'border-amber-500/50 bg-amber-950/20' : 'border-slate-800/80'
-                                }`}
-                              >
-                                <div className="flex items-center gap-1 min-w-0">
-                                  <span className={`px-1.5 py-0.2 rounded border text-[9px] font-extrabold ${r.badgeClass}`}>
-                                    {r.label}
-                                  </span>
-                                  {isSubOne && (
-                                    <span className="text-[8px] font-bold text-amber-300 whitespace-nowrap">
-                                      1%未満
-                                    </span>
-                                  )}
-                                </div>
-                                <span className="font-mono-num text-slate-300 shrink-0">
-                                  {normalProbs[i].percent}% /{' '}
-                                  <strong className="text-amber-300">{highProbs[i].percent}%</strong>
-                                </span>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Equipment Bag List with Equip / Dismantle / Sell */}
-                  <div className="bg-slate-900/80 border border-slate-800 p-3 rounded-xl">
-                    <div className="flex flex-wrap justify-between items-center text-xs mb-2 gap-2">
-                      <span className="font-bold text-slate-200">
-                        所持装備バッグ ({bagItems.length} / 24)
-                      </span>
-                      {bagItems.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={onDismantleAllLow}
-                          className="px-2.5 py-1 rounded bg-cyan-600/30 hover:bg-cyan-600/50 border border-cyan-400/50 text-cyan-200 text-[10px] font-bold cursor-pointer"
-                        >
-                          💎 Aランク以下を一括分解して結晶化
-                        </button>
-                      )}
-                    </div>
-
-                    {bagItems.length === 0 ? (
-                      <div className="text-center py-4 text-xs text-slate-400">
-                        バッグ内の予備装備はありません。モンスターを討伐するか上のガチャで入手しましょう！
-                      </div>
-                    ) : (
-                      <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
-                        {bagItems.map((item) => {
-                          const rInfo = getEquipmentRarityInfo(item.rarity);
-                          const slotLabel = getEquipmentSlotLabel(item.slot);
-                          return (
-                            <div
-                              key={item.id}
-                              className="flex flex-wrap sm:flex-nowrap justify-between items-center gap-2 bg-slate-950/90 border border-slate-800 px-3 py-2 rounded-lg text-xs"
-                            >
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-1.5 flex-wrap">
-                                  <span className="text-[10px] text-slate-400">
-                                    [{slotLabel}]
-                                  </span>
-                                  <span
-                                    className={`px-1.5 py-0.5 rounded border text-[10px] font-extrabold ${rInfo.badgeClass}`}
-                                  >
-                                    {rInfo.label}
-                                  </span>
-                                  <span className="font-bold text-white truncate">
-                                    {item.baseName}
-                                  </span>
-                                </div>
-                                <div className="text-[10px] text-slate-400 font-mono-num mt-0.5">
-                                  ATK+{item.atkBonus} · 会心+{item.critBonus}% · HP+{item.maxHpBonus} · MP+{item.maxMpBonus}
-                                </div>
-                              </div>
-                              <div className="flex items-center gap-1 shrink-0">
-                                <button
-                                  type="button"
-                                  onClick={() => onEquipBagItem(item)}
-                                  className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[10px] cursor-pointer"
-                                >
-                                  装着
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => onDismantleItem(item)}
-                                  className="px-2 py-1 rounded bg-cyan-700 hover:bg-cyan-600 text-white font-bold text-[10px] cursor-pointer"
-                                  title="分解して星辰の装備結晶と魔石を獲得"
-                                >
-                                  分解 (結晶+{Math.max(1, (rInfo.rankIndex + 1) * 2)})
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => onSellBagItem(item)}
-                                  className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 font-semibold text-[10px] cursor-pointer"
-                                >
-                                  売却 (+{item.sellValue.toLocaleString()}G)
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                </>
-              )}
 
               {/* Sub-Tab 2: Equipment Enchantment System */}
               {blacksmithTab === 'enchant' && (
@@ -2316,17 +2138,17 @@ const GameModalsInner: React.FC<GameModalsProps> = ({
                   <div className="grid grid-cols-2 gap-2 tabular-nums">
                     <button
                       type="button"
-                      onClick={() => onSellMaterialToMarket('青銅の鉱脈', 300)}
+                      onClick={() => onSellMaterialToMarket('青銅の鉱脈', 12)}
                       className="bg-slate-900 hover:bg-slate-800 border border-slate-800 py-2 px-3 rounded text-xs text-slate-200 cursor-pointer whitespace-nowrap"
                     >
-                      青銅の鉱脈を売却 (+300 G)
+                      青銅の鉱脈を売却 (+12 G)
                     </button>
                     <button
                       type="button"
-                      onClick={() => onSellMaterialToMarket('星辰の魔晶石', 650)}
+                      onClick={() => onSellMaterialToMarket('星辰の魔晶石', 30)}
                       className="bg-slate-900 hover:bg-slate-800 border border-slate-800 py-2 px-3 rounded text-xs text-slate-200 cursor-pointer whitespace-nowrap"
                     >
-                      星辰の魔晶石を売却 (+650 G)
+                      星辰の魔晶石を売却 (+30 G)
                     </button>
                   </div>
                 </div>
@@ -4757,10 +4579,10 @@ const GameModalsInner: React.FC<GameModalsProps> = ({
                     </span>
                   </div>
                   <div className="text-xs text-slate-200">
-                    階層守護ボス: <strong className="text-rose-300">{floorCfg.bossName}</strong> (HP倍率 ×{floorCfg.hpMultiplier} / 撃破報酬: {floorCfg.goldReward.toLocaleString()} G + 魔石{floorCfg.stoneReward} + 結晶{floorCfg.shardReward})
+                    階層守護ボス: <strong className="text-rose-300">{floorCfg.bossName}</strong> (HP倍率 ×{floorCfg.hpMultiplier} / 攻撃速度 ×{floorCfg.attackSpeedMultiplier} / 撃破報酬: {floorCfg.goldReward.toLocaleString()} G + 魔石{floorCfg.stoneReward} + 結晶{floorCfg.shardReward})
                   </div>
                   <p className="text-[11px] text-purple-200">
-                    🛡️ <strong>専用仕切り結界＆深層ギミック：</strong> アリーナ周囲22.5mを黒曜柱と魔力障壁で隔離！<strong>第10階層〜</strong>ボスが攻撃を高速回避、<strong>第30階層〜</strong>配下モンスターを召喚します！
+                    🛡️ <strong>専用仕切り結界＆深層ギミック：</strong> アリーナ周囲22.5mを黒曜柱と魔力障壁で隔離！<strong>第10階層〜</strong>高速回避、<strong>第30階層〜</strong>配下召喚、<strong>100階層超過（101F〜100階層毎）</strong>でボスHP×2倍・攻撃速度×1.25倍に強化されます（スキルブックはドロップ対象外）。
                   </p>
                   <div className="bg-slate-950/75 border border-amber-500/40 rounded-lg px-3 py-2 flex flex-wrap justify-between items-center gap-2 text-xs">
                     <div className="flex items-center gap-2 min-w-0">
@@ -5417,6 +5239,207 @@ const GameModalsInner: React.FC<GameModalsProps> = ({
         );
       })()}
 
+      {/* 【専用画面】装備・剣ガチャ（11段階レアリティ鑑定 & 獲得バッグ管理） */}
+      {activeModal === 'gacha' && (() => {
+        const bagItems = player.equipmentBag || [];
+        const shards = player.equipShards || 0;
+        const normalCost = getEquipmentGachaCost(false, difficulty);
+        const highCost = getEquipmentGachaCost(true, difficulty);
+        const normalProbs = getRarityProbabilities('elite');
+        const highProbs = getRarityProbabilities('boss');
+
+        return (
+          <div
+            role="dialog"
+            aria-label="装備・剣ガチャ（11段階レアリティ鑑定）"
+            data-testid="equipment-gacha-modal"
+            className="bg-slate-950/95 border border-amber-400/70 rounded-xl p-4 sm:p-5 w-[660px] max-w-[96vw] max-h-[88vh] flex flex-col shadow-2xl"
+          >
+            <div className="flex justify-between items-center border-b border-slate-800 pb-2.5 mb-3 shrink-0">
+              <div>
+                <h3 className="font-bold text-base text-amber-300">
+                  🔮 装備・剣ガチャ（11段階レアリティ鑑定）
+                </h3>
+                <p className="text-[11px] text-slate-400 font-mono-num">
+                  所持金: <span className="text-amber-300 font-bold">{player.gold.toLocaleString()} G</span> · 精錬魔石: <span className="text-purple-300 font-bold">{player.stones}</span> · 装備結晶: <span className="text-cyan-300 font-bold">{shards} 個</span>
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="装備・剣ガチャを閉じる"
+                onClick={onCloseModal}
+                className="text-slate-400 hover:text-white px-2 py-1 text-xs cursor-pointer"
+              >
+                閉じる [Esc]
+              </button>
+            </div>
+
+            <div className="overflow-y-auto space-y-3 pr-1 flex-1">
+              {/* Gacha Draw Cards */}
+              <div className="bg-slate-900 border border-amber-500/40 p-3.5 rounded-xl space-y-3">
+                <div className="flex flex-wrap justify-between items-center gap-2">
+                  <span className="text-xs font-bold text-amber-300">
+                    武器・防具・装飾品 11段階レアリティ抽選（難易度連動価格・排出確率明記）
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowProbTable((prev) => !prev)}
+                    className="text-[11px] text-sky-300 hover:text-sky-200 underline cursor-pointer"
+                  >
+                    {showProbTable ? '排出確率表を隠す' : '排出確率表を表示'}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    data-testid="gacha-normal-btn"
+                    onClick={() => onAppraiseEquipment(false)}
+                    className="py-3 px-3.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs cursor-pointer text-left transition"
+                  >
+                    <div className="flex justify-between items-center gap-2">
+                      <span>⚔️ 通常 装備・剣ガチャ</span>
+                      <span className="font-mono-num text-amber-200">
+                        {normalCost.goldCost.toLocaleString()} G + 魔石{normalCost.stoneCost}
+                      </span>
+                    </div>
+                    <div className="text-[10px] font-normal text-sky-100 mt-1">
+                      剣・防具・装飾品をE〜レジェンドからランダム鑑定
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="gacha-mythic-btn"
+                    onClick={() => onAppraiseEquipment(true)}
+                    className="py-3 px-3.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs cursor-pointer text-left transition"
+                  >
+                    <div className="flex justify-between items-center gap-2">
+                      <span>✨ 神話覚醒 装備・剣ガチャ</span>
+                      <span className="font-mono-num text-slate-950">
+                        {highCost.goldCost.toLocaleString()} G + 魔石{highCost.stoneCost}
+                      </span>
+                    </div>
+                    <div className="text-[10px] font-bold text-slate-900 mt-1">
+                      【Aランク以上100%確定】SSS〜レジェンド排出率大幅UP！
+                    </div>
+                  </button>
+                </div>
+
+                {showProbTable && (
+                  <div className="bg-slate-950/90 border border-slate-800 rounded-lg p-2.5">
+                    <div className="text-[10px] text-slate-400 mb-1.5 flex justify-between">
+                      <span>レアリティ別 排出確率</span>
+                      <span className="text-amber-300">通常ガチャ / 神話覚醒ガチャ</span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1">
+                      {EQUIPMENT_RARITIES.map((r, i) => {
+                        const isSubOne = (normalProbs[i]?.rawPercent ?? 1) < 1;
+                        return (
+                          <div
+                            key={r.id}
+                            className={`flex items-center justify-between bg-slate-900/90 px-2 py-1 rounded border text-[10px] ${
+                              isSubOne ? 'border-amber-500/50 bg-amber-950/20' : 'border-slate-800/80'
+                            }`}
+                          >
+                            <div className="flex items-center gap-1 min-w-0">
+                              <span className={`px-1.5 py-0.2 rounded border text-[9px] font-extrabold ${r.badgeClass}`}>
+                                {r.label}
+                              </span>
+                              {isSubOne && (
+                                <span className="text-[8px] font-bold text-amber-300 whitespace-nowrap">
+                                  1%未満
+                                </span>
+                              )}
+                            </div>
+                            <span className="font-mono-num text-slate-300 shrink-0">
+                              {normalProbs[i].percent}% /{' '}
+                              <strong className="text-amber-300">{highProbs[i].percent}%</strong>
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Quick Equipment Bag Preview right inside Gacha screen */}
+              <div className="bg-slate-900/85 border border-slate-800 p-3 rounded-xl">
+                <div className="flex flex-wrap justify-between items-center text-xs mb-2 gap-2">
+                  <span className="font-bold text-slate-200">
+                    獲得済み装備バッグ ({bagItems.length} / 24)
+                  </span>
+                  {bagItems.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={onDismantleAllLow}
+                      className="px-2.5 py-1 rounded bg-cyan-600/30 hover:bg-cyan-600/50 border border-cyan-400/50 text-cyan-200 text-[10px] font-bold cursor-pointer"
+                    >
+                      💎 Aランク以下を一括分解して結晶化
+                    </button>
+                  )}
+                </div>
+
+                {bagItems.length === 0 ? (
+                  <div className="text-center py-5 text-xs text-slate-400">
+                    バッグ内の予備装備はありません。上のガチャで武器や装備を鑑定してみましょう！
+                  </div>
+                ) : (
+                  <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                    {bagItems.map((item) => {
+                      const rInfo = getEquipmentRarityInfo(item.rarity);
+                      const slotLabel = getEquipmentSlotLabel(item.slot);
+                      return (
+                        <div
+                          key={item.id}
+                          className="flex flex-wrap sm:flex-nowrap justify-between items-center gap-2 bg-slate-950/90 border border-slate-800 px-3 py-2 rounded-lg text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-[10px] text-slate-400">[{slotLabel}]</span>
+                              <span className={`px-1.5 py-0.5 rounded border text-[10px] font-extrabold ${rInfo.badgeClass}`}>
+                                {rInfo.label}
+                              </span>
+                              <span className="font-bold text-white truncate">{item.baseName}</span>
+                            </div>
+                            <div className="text-[10px] text-slate-400 font-mono-num mt-0.5">
+                              ATK+{item.atkBonus} · 会心+{item.critBonus}% · HP+{item.maxHpBonus} · MP+{item.maxMpBonus}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => onEquipBagItem(item)}
+                              className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[10px] cursor-pointer"
+                            >
+                              装着
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onDismantleItem(item)}
+                              className="px-2 py-1 rounded bg-cyan-700 hover:bg-cyan-600 text-white font-bold text-[10px] cursor-pointer"
+                            >
+                              分解 (結晶+{Math.max(1, (rInfo.rankIndex + 1) * 2)})
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onSellBagItem(item)}
+                              className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 font-semibold text-[10px] cursor-pointer"
+                            >
+                              売却 (+{item.sellValue.toLocaleString()}G)
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* 【持ち物・所持数一覧】ゲットした装備・モンスタードロップ品の所持個数・ソート・絞り込みメニュー */}
       {activeModal === 'inventory' && (
         <InventoryPanel
@@ -5437,16 +5460,18 @@ const GameModalsInner: React.FC<GameModalsProps> = ({
           onExecuteAutoSell={onExecuteAutoSell}
           onToggleLockEquipment={onToggleLockEquipment}
           onEquipBestGear={onEquipBestGear}
+          onLearnSkillBook={onLearnSkillBook}
         />
       )}
 
-      {/* 【スキルチェンジ・スキル強化】4枠スキル自由入替 & レベル強化パネル */}
+      {/* 【スキルチェンジ・スキル強化・スキルブック】4枠スキル入替 & レベル強化 & 習得パネル */}
       {activeModal === 'skills' && (
         <SkillPanel
           player={player}
           onCloseModal={onCloseModal}
           onChangeSkillSlot={onChangeSkillSlot}
           onEnhanceSkill={onEnhanceSkill}
+          onLearnSkillBook={onLearnSkillBook}
         />
       )}
 

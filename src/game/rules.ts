@@ -19,6 +19,14 @@ import {
   type ExpandedMonsterArchetype,
 } from './expandedMonsters';
 export * from './expandedMonsters';
+import {
+  NEW_SKILL_BOOK_SKILLS,
+  SKILL_BOOK_BY_ID,
+  STARTER_SKILL_IDS,
+  getUnlockedSkillIds,
+  isSkillUnlocked,
+} from './skillBooks';
+export * from './skillBooks';
 
 export type EquipmentRarityId =
   | 'E'
@@ -226,6 +234,8 @@ export interface PlayerState {
   guildMedals?: number;
   equippedSkillIds?: Record<'1' | '2' | '3' | '4', string>;
   skillLevels?: Record<string, number>;
+  unlockedSkillIds?: string[];
+  skillBooks?: Record<string, number>;
   alchemyLevel?: number;
   alchemyExp?: number;
   equipmentPresets?: (EquipmentPresetSlot | null)[];
@@ -771,7 +781,7 @@ export const MONSTER_DROP_ITEMS: MonsterDropItemDefinition[] = [
     archetype: 'goblin',
     sourceMonster: 'シャドウゴブリン (強襲型)',
     rarityLabel: '★1 討伐素材',
-    unitPrice: 90,
+    unitPrice: 8,
     desc: '闇の魔素を帯びたゴブリンの角。換金素材として取引される。',
   },
   {
@@ -780,7 +790,7 @@ export const MONSTER_DROP_ITEMS: MonsterDropItemDefinition[] = [
     archetype: 'mage',
     sourceMonster: 'アストラル・メイジ (遠隔型)',
     rarityLabel: '★2 討伐素材',
-    unitPrice: 130,
+    unitPrice: 12,
     desc: '星辰の魔術師が纏う光の織布。希少な魔導具の材料。',
   },
   {
@@ -789,7 +799,7 @@ export const MONSTER_DROP_ITEMS: MonsterDropItemDefinition[] = [
     archetype: 'golem',
     sourceMonster: 'アイアン・ゴーレム (重装突撃)',
     rarityLabel: '★3 希少素材',
-    unitPrice: 210,
+    unitPrice: 24,
     desc: '古代機兵の胸部に内蔵された高出力魔導コア。',
   },
   {
@@ -798,7 +808,7 @@ export const MONSTER_DROP_ITEMS: MonsterDropItemDefinition[] = [
     archetype: 'labyrinth_guardian',
     sourceMonster: '地下迷宮の深淵守護者',
     rarityLabel: '★3 希少戦利品',
-    unitPrice: 290,
+    unitPrice: 45,
     desc: '地下迷宮の守護者が宿す蒼黒い深淵の結晶片。',
   },
   {
@@ -807,7 +817,7 @@ export const MONSTER_DROP_ITEMS: MonsterDropItemDefinition[] = [
     archetype: 'infinite_boss',
     sourceMonster: '無限迷宮の境界覇者',
     rarityLabel: '★4 激レア戦利品',
-    unitPrice: 700,
+    unitPrice: 180,
     desc: '無限階層ボス撃破の証として刻まれる虚空の印章。',
   },
   {
@@ -816,8 +826,8 @@ export const MONSTER_DROP_ITEMS: MonsterDropItemDefinition[] = [
     archetype: 'boss',
     sourceMonster: '【ワールドボス】獄炎竜イグニス',
     rarityLabel: '★5 神話戦利品',
-    unitPrice: 900,
-    desc: '紅蓮の業火を弾く古龍イグニスの硬鱗。王立商会で超高価買取。',
+    unitPrice: 220,
+    desc: '紅蓮の業火を弾く古龍イグニスの硬鱗。王立商会で高価買取。',
   },
   {
     id: 'drop_bahamut_core',
@@ -825,8 +835,8 @@ export const MONSTER_DROP_ITEMS: MonsterDropItemDefinition[] = [
     archetype: 'raid_boss',
     sourceMonster: '【レイドボス】アビス・バハムート',
     rarityLabel: '★5 極限戦利品',
-    unitPrice: 1750,
-    desc: '星蝕の魔神龍が遺す至高の冥星核。極限レイド討伐の最高峰ドロップ。',
+    unitPrice: 300,
+    desc: '星蝕の魔神龍が遺す至高の冥星核。極限レイド討伐の最高峰ドロップ（最高買取上限300G）。',
   },
   {
     id: 'drop_frost_fang',
@@ -834,7 +844,7 @@ export const MONSTER_DROP_ITEMS: MonsterDropItemDefinition[] = [
     archetype: 'frost_wolf',
     sourceMonster: 'フロストウルフ (白銀の氷狼)',
     rarityLabel: '★2 討伐素材',
-    unitPrice: 160,
+    unitPrice: 14,
     desc: '白銀の雪原に棲む氷狼の透き通った蒼い牙。',
   },
   {
@@ -843,7 +853,7 @@ export const MONSTER_DROP_ITEMS: MonsterDropItemDefinition[] = [
     archetype: 'magma_golem',
     sourceMonster: 'マグマゴーレム (溶岩巨兵)',
     rarityLabel: '★3 希少素材',
-    unitPrice: 260,
+    unitPrice: 28,
     desc: '火山巨兵の体内で燃え続ける高熱の溶岩核。',
   },
   {
@@ -852,7 +862,7 @@ export const MONSTER_DROP_ITEMS: MonsterDropItemDefinition[] = [
     archetype: 'sakura_kitsune',
     sourceMonster: '桜霊キツネ (九尾の桜妖狐)',
     rarityLabel: '★3 希少素材',
-    unitPrice: 220,
+    unitPrice: 22,
     desc: '桜吹雪の魔力を帯びた幻想的な霊狐の尾羽。',
   },
   {
@@ -861,7 +871,7 @@ export const MONSTER_DROP_ITEMS: MonsterDropItemDefinition[] = [
     archetype: 'crystal_wyrm',
     sourceMonster: 'クリスタルワーム (氷晶の幼竜)',
     rarityLabel: '★3 希少戦利品',
-    unitPrice: 280,
+    unitPrice: 36,
     desc: '氷晶の第二迷宮に眠る幼竜の輝く結晶鱗。',
   },
   {
@@ -870,7 +880,7 @@ export const MONSTER_DROP_ITEMS: MonsterDropItemDefinition[] = [
     archetype: 'snow_yeti',
     sourceMonster: 'アバランチ・イエティ (雪山の巨獣)',
     rarityLabel: '★3 希少素材',
-    unitPrice: 300,
+    unitPrice: 40,
     desc: '極寒の吹雪をも弾く雪巨獣の純白の剛毛。',
   },
   {
@@ -879,7 +889,7 @@ export const MONSTER_DROP_ITEMS: MonsterDropItemDefinition[] = [
     archetype: 'skeleton_swordsman',
     sourceMonster: '武器持ち魔物各種',
     rarityLabel: '★3 討伐戦利品',
-    unitPrice: 240,
+    unitPrice: 20,
     desc: '武器を携えた魔物たちから回収した重厚な武具の欠片。',
   },
   {
@@ -888,8 +898,8 @@ export const MONSTER_DROP_ITEMS: MonsterDropItemDefinition[] = [
     archetype: 'santa_boss',
     sourceMonster: '【クリスマスボス】聖夜の覇王サンタクロース',
     rarityLabel: '★5 聖夜限定戦利品',
-    unitPrice: 1600,
-    desc: 'サンタクロースが落とした真っ赤な聖夜袋。王立商会で超高値で取引される。',
+    unitPrice: 280,
+    desc: 'サンタクロースが落とした真っ赤な聖夜袋。王立商会で高値で取引される。',
   },
   {
     id: 'drop_namahage_mask',
@@ -897,8 +907,8 @@ export const MONSTER_DROP_ITEMS: MonsterDropItemDefinition[] = [
     archetype: 'namahage_boss',
     sourceMonster: '【1月限定ボス】荒ぶる来訪神・大鬼なまはげ',
     rarityLabel: '★5 新春限定戦利品',
-    unitPrice: 1900,
-    desc: '1月限定の来訪神なまはげが遺した迫力満点の赤鬼面。厄除けの縁起物として超高値で取引される。',
+    unitPrice: 300,
+    desc: '1月限定の来訪神なまはげが遺した迫力満点の赤鬼面。最高買取上限300Gで取引される。',
   },
   ...EXPANDED_MONSTER_SPECS.map((spec) => ({
     id: spec.dropItemId,
@@ -1029,31 +1039,31 @@ export const BUYBACK_CATALOG: BuybackItemConfig[] = [
   {
     name: '生命の薬草',
     category: 'material',
-    unitPrice: 240,
+    unitPrice: 8,
     desc: '平原の薬草（王立商会買取価格）',
   },
   {
     name: '青銅の鉱脈',
     category: 'material',
-    unitPrice: 420,
-    desc: '良質な青銅鉱石（露店より+120 G高値）',
+    unitPrice: 12,
+    desc: '良質な青銅鉱石（王立商会買取価格）',
   },
   {
     name: '星辰の魔晶石',
     category: 'material',
-    unitPrice: 850,
-    desc: '高純度魔晶石（露店より+200 G高値）',
+    unitPrice: 30,
+    desc: '高純度魔晶石（王立商会買取価格）',
   },
   {
     name: 'ドラゴンの霜降り肉',
     category: 'material',
-    unitPrice: 980,
-    desc: '希少な特上竜肉（高価買取対象）',
+    unitPrice: 45,
+    desc: '希少な特上竜肉（王立商会買取価格）',
   },
   {
     name: '精錬魔石',
     category: 'stone',
-    unitPrice: 600,
+    unitPrice: 80,
     desc: '保有している精錬魔石を即座に換金',
   },
   ...AUTHENTIC_CRAFTING_MATERIALS.map((m) => ({
@@ -1381,7 +1391,11 @@ export const EXTRA_SKILLS: SkillDefinition[] = (skillsData.extraSkills || []).ma
   colorHex: Number(s.colorHex),
 }));
 
-export const ALL_ACTIVE_SKILLS: SkillDefinition[] = [...SKILLS, ...EXTRA_SKILLS];
+export const ALL_ACTIVE_SKILLS: SkillDefinition[] = [
+  ...SKILLS,
+  ...EXTRA_SKILLS,
+  ...NEW_SKILL_BOOK_SKILLS,
+];
 
 export const SKILL_MAX_LEVEL = 10;
 
@@ -2020,6 +2034,8 @@ export const INITIAL_PLAYER_STATE: PlayerState = {
   guildMedals: 2,
   equippedSkillIds: { ...DEFAULT_EQUIPPED_SKILL_IDS },
   skillLevels: {},
+  unlockedSkillIds: [...STARTER_SKILL_IDS],
+  skillBooks: {},
   alchemyLevel: 1,
   alchemyExp: 0,
   equipmentPresets: [null, null, null],
@@ -2134,6 +2150,8 @@ export function createInitialPlayerState(rng: () => number = Math.random): Playe
     combatItems: { ...INITIAL_PLAYER_STATE.combatItems },
     equippedSkillIds: { ...DEFAULT_EQUIPPED_SKILL_IDS },
     skillLevels: {},
+    unlockedSkillIds: [...STARTER_SKILL_IDS],
+    skillBooks: {},
     equipmentPresets: [null, null, null],
     autoSellSettings: { ...DEFAULT_AUTO_SELL_SETTINGS },
     allyRoles: { ...INITIAL_PLAYER_STATE.allyRoles },
@@ -2569,7 +2587,9 @@ export function getEffectiveSkillStats(
     baseDmg: Math.round(skill.baseDmg * dmgMult),
     staggerDmg: Math.round(skill.staggerDmg * staggerMult),
     cooldownSec:
-      skill.cooldownSec > 0
+      skill.id === NORMAL_ATTACK_SKILL.id
+        ? skill.cooldownSec
+        : skill.cooldownSec > 0
         ? Number(Math.max(0.4, skill.cooldownSec * (1 - cdReduction)).toFixed(2))
         : 0,
     healAmount: skill.healAmount ? Math.round(skill.healAmount * healMult) : 0,
@@ -2609,6 +2629,14 @@ export function changeEquippedSkill(
       success: false,
       updatedPlayer: player,
       message: '指定されたスキルが見つかりません。',
+    };
+  }
+
+  if (!isSkillUnlocked(player, newSkillId)) {
+    return {
+      success: false,
+      updatedPlayer: player,
+      message: `【${targetSkill.name}】は未習得です。スキルブックを入手して習得してください。`,
     };
   }
 
@@ -2689,6 +2717,15 @@ export function enhancePlayerSkill(
     };
   }
 
+  if (!isSkillUnlocked(player, skillId)) {
+    return {
+      success: false,
+      updatedPlayer: player,
+      newLevel: 1,
+      message: `【${skillDef.name}】は未習得のため強化できません。スキルブックを入手して習得してください。`,
+    };
+  }
+
   const currentLv = getSkillLevel(player, skillId);
   const cost = getSkillEnhanceCost(currentLv);
   if (cost.isMax) {
@@ -2725,6 +2762,88 @@ export function enhancePlayerSkill(
     updatedPlayer,
     newLevel: nextLv,
     message: `⚡ スキル強化成功！【${skillDef.fullName}】が Lv.${nextLv} に到達！（威力/体幹/CT短縮が向上）`,
+  };
+}
+
+export function addSkillBookToPlayer(
+  player: PlayerState,
+  skillId: string,
+  count: number = 1
+): PlayerState {
+  const safeCount = Math.max(1, Math.floor(count));
+  const current = player.skillBooks?.[skillId] || 0;
+  return {
+    ...player,
+    skillBooks: {
+      ...(player.skillBooks || {}),
+      [skillId]: current + safeCount,
+    },
+  };
+}
+
+export function learnSkillFromBook(
+  player: PlayerState,
+  skillId: string
+): {
+  success: boolean;
+  alreadyUnlocked: boolean;
+  updatedPlayer: PlayerState;
+  message: string;
+} {
+  const book = SKILL_BOOK_BY_ID[skillId];
+  if (!book) {
+    return {
+      success: false,
+      alreadyUnlocked: false,
+      updatedPlayer: player,
+      message: '指定されたスキルブックが見つかりません。',
+    };
+  }
+
+  const ownedCount = player.skillBooks?.[skillId] || 0;
+  if (ownedCount < 1) {
+    return {
+      success: false,
+      alreadyUnlocked: false,
+      updatedPlayer: player,
+      message: `${book.bookName} を所持していません。モンスターやボス討伐でドロップを狙いましょう！`,
+    };
+  }
+
+  const nextBooks: Record<string, number> = { ...(player.skillBooks || {}) };
+  if (ownedCount <= 1) {
+    delete nextBooks[skillId];
+  } else {
+    nextBooks[skillId] = ownedCount - 1;
+  }
+
+  if (isSkillUnlocked(player, skillId)) {
+    const updatedPlayer: PlayerState = {
+      ...player,
+      skillBooks: nextBooks,
+      stones: player.stones + 2,
+      gold: player.gold + 300,
+    };
+    return {
+      success: true,
+      alreadyUnlocked: true,
+      updatedPlayer,
+      message: `📖 習得済みの ${book.bookName} を研究分解しました！（精錬魔石 +2 / +300 G）`,
+    };
+  }
+
+  const nextUnlocked = Array.from(new Set([...getUnlockedSkillIds(player), skillId]));
+  const updatedPlayer: PlayerState = {
+    ...player,
+    unlockedSkillIds: nextUnlocked,
+    skillBooks: nextBooks,
+  };
+
+  return {
+    success: true,
+    alreadyUnlocked: false,
+    updatedPlayer,
+    message: `📖 新スキル習得！【${book.skill.name}（${book.skill.fullName}）】がスキルチェンジ＆強化で使用可能になりました！`,
   };
 }
 
@@ -3543,18 +3662,30 @@ export function getInfiniteBossFloorConfig(floor: number): {
   bossName: string;
   hpMultiplier: number;
   atkMultiplier: number;
+  attackSpeedMultiplier: number;
+  centuryTier: number;
+  centuryHpMultiplier: number;
   goldReward: number;
   stoneReward: number;
   shardReward: number;
 } {
-  const f = Math.max(1, floor);
+  const f = Math.max(1, Math.floor(floor));
   const titles = monstersData.infiniteBossTitles;
   const bossTitle = titles[(f - 1) % titles.length];
+  // Every 100 floors above 100F (101F, 201F, 301F...), HP doubles (x2) and attack speed increases by x1.25
+  const centuryTier = f > 100 ? Math.floor((f - 1) / 100) : 0;
+  const centuryHpMultiplier = Math.pow(2, centuryTier);
+  const attackSpeedMultiplier = Number(Math.pow(1.25, centuryTier).toFixed(4));
+  const baseHpMult = 1 + (f - 1) * 0.35;
+
   return {
     floor: f,
     bossName: `【無限迷宮 第${f}階層ボス】${bossTitle}`,
-    hpMultiplier: Number((1 + (f - 1) * 0.35).toFixed(2)),
+    hpMultiplier: Number((baseHpMult * centuryHpMultiplier).toFixed(2)),
     atkMultiplier: Number((1 + (f - 1) * 0.22).toFixed(2)),
+    attackSpeedMultiplier,
+    centuryTier,
+    centuryHpMultiplier,
     goldReward: Math.round(1750 * (1 + (f - 1) * 0.45)),
     stoneReward: 3 + Math.floor(f / 2),
     shardReward: 4 + f * 2,
@@ -8898,7 +9029,7 @@ export function getDailyMissionsForDate(dateKey: string): DailyMissionDefinition
       title: `本日の討伐依頼（${killTarget}体）`,
       desc: `フィールドや迷宮でモンスターを合計 ${killTarget} 体討伐する`,
       target: killTarget,
-      goldReward: 1250 + killTarget * 75,
+      goldReward: 1000,
       stoneReward: 3,
       shardReward: 4,
     },
@@ -8908,7 +9039,7 @@ export function getDailyMissionsForDate(dateKey: string): DailyMissionDefinition
       title: `本日の採取・釣り依頼（${gatherTarget}回）`,
       desc: `採取ポイントでの採集または釣り堀での釣り上げを合計 ${gatherTarget} 回達成する`,
       target: gatherTarget,
-      goldReward: 1000 + gatherTarget * 150,
+      goldReward: 1000,
       stoneReward: 2,
       shardReward: 3,
     },
@@ -8918,7 +9049,7 @@ export function getDailyMissionsForDate(dateKey: string): DailyMissionDefinition
       title: `本日の強敵・迷宮挑戦（${bossTarget}回）`,
       desc: `ボス討伐（レイド・サンタ・無限・小ボス）または迷宮階層踏破を ${bossTarget} 回達成する`,
       target: bossTarget,
-      goldReward: 2250 + bossTarget * 600,
+      goldReward: 1000,
       stoneReward: 5,
       shardReward: 6,
     },

@@ -5122,10 +5122,16 @@ interface MonsterEntity {
           const reach = getEnemyAttackReach(m.archetype, raidPhase2);
           const phaseCfg =
             raidPhase2 && pattern.phases.phase2 ? pattern.phases.phase2 : pattern.phases.phase1;
+          const infiniteAttackSpeedMult =
+            m.isBoss && m.infiniteFloor && m.infiniteFloor > 100
+              ? getInfiniteBossFloorConfig(m.infiniteFloor).attackSpeedMultiplier
+              : 1;
+          const effectiveWindupSec = Math.max(0.25, phaseCfg.windupSec / infiniteAttackSpeedMult);
+          const effectiveCooldownSec = Math.max(0.35, phaseCfg.cooldownSec / infiniteAttackSpeedMult);
           if (m.windupTimer > 0) {
             m.windupTimer -= simDt;
             const ringMat = m.telegraphRing.material as THREE.MeshBasicMaterial;
-            const windupFrac = Math.max(0, Math.min(1, 1 - m.windupTimer / Math.max(0.25, phaseCfg.windupSec)));
+            const windupFrac = Math.max(0, Math.min(1, 1 - m.windupTimer / Math.max(0.25, effectiveWindupSec)));
             ringMat.opacity = 0.42 + windupFrac * 0.42 + Math.sin(elapsed * 20) * 0.14;
             m.telegraphRing.scale.setScalar(0.55 + windupFrac * 0.55);
             if (m.windupTimer <= 0) {
@@ -5178,13 +5184,13 @@ interface MonsterEntity {
                   stateRef.current.onPlayerDamage(rawDmg, m.name);
                 }
               }
-              m.attackCooldown = phaseCfg.cooldownSec;
+              m.attackCooldown = effectiveCooldownSec;
             }
             if (m.isBoss) syncBossHud(m);
           } else {
             m.attackCooldown -= simDt;
             if (dist <= reach.triggerRange && m.attackCooldown <= 0 && activeAttackers < 2) {
-              m.windupTimer = phaseCfg.windupSec;
+              m.windupTimer = effectiveWindupSec;
               activeAttackers++;
               if (m.isBoss) syncBossHud(m);
             }

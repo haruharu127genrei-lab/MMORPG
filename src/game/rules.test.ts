@@ -546,7 +546,7 @@ test('player collision/hurtbox stays small while enemy hitboxes and raid boss re
 
 test('external JSON data configs hydrate skills, equipment pools, monsters, and boss AI patterns', () => {
   assert.equal(SKILLS.length, 4);
-  assert.equal(NORMAL_ATTACK_SKILL.cooldownSec, 0);
+  assert.equal(NORMAL_ATTACK_SKILL.cooldownSec, 0.5);
   assert.equal(COMMAND_COMBOS.length, 3);
   assert.equal(COMBAT_ITEMS.length, 5);
   assert.equal(ENCHANT_POOL.length, 7);
@@ -764,8 +764,8 @@ test('enemy NPC tactical AI triggers reinforcements at mid-low HP and flees when
   );
 });
 
-test('skill change swaps across 12 skills and cross-slot moves without duplicates', () => {
-  assert.equal(ALL_ACTIVE_SKILLS.length, 12);
+test('skill change requires Skill Book unlock for non-starters and swaps across unlocked skills without duplicates', () => {
+  assert.equal(ALL_ACTIVE_SKILLS.length, 62);
 
   const initialEquipped = getEquippedSkills(INITIAL_PLAYER_STATE);
   assert.deepEqual(
@@ -773,8 +773,16 @@ test('skill change swaps across 12 skills and cross-slot moves without duplicate
     ['holy_slash', 'crusader_judgment', 'absolute_zero', 'sacred_aegis']
   );
 
-  // Equip an extra skill into slot 1
-  const res1 = changeEquippedSkill(INITIAL_PLAYER_STATE, '1', 'meteor_impact');
+  // Unlearned skill is rejected before acquiring & learning its Skill Book
+  const blocked = changeEquippedSkill(INITIAL_PLAYER_STATE, '1', 'meteor_impact');
+  assert.equal(blocked.success, false);
+
+  // After unlocking via Skill Book, equipping into slot 1 succeeds
+  const unlockedPlayer = {
+    ...INITIAL_PLAYER_STATE,
+    unlockedSkillIds: [...(INITIAL_PLAYER_STATE.unlockedSkillIds || []), 'meteor_impact'],
+  };
+  const res1 = changeEquippedSkill(unlockedPlayer, '1', 'meteor_impact');
   assert.equal(res1.success, true);
   assert.equal(res1.swappedWithSlot, undefined);
   assert.equal(getEquippedSkills(res1.updatedPlayer)[0].id, 'meteor_impact');
@@ -815,12 +823,12 @@ test('skill enhancement boosts damage, stagger, heal, radius and lowers cooldown
   assert.ok(lv2Stats.cooldownSec < lv1Stats.cooldownSec);
   assert.ok(lv2Dmg > lv1Dmg);
 
-  // Normal attack can also be enhanced while keeping 0s cooldown
+  // Normal attack can also be enhanced while keeping fixed 0.5s cooldown
   const normUp = enhancePlayerSkill(enhanced1.updatedPlayer, NORMAL_ATTACK_SKILL.id);
   assert.equal(normUp.success, true);
   const normStats = getEffectiveSkillStats(normUp.updatedPlayer, NORMAL_ATTACK_SKILL);
   assert.equal(normStats.level, 2);
-  assert.equal(normStats.cooldownSec, 0);
+  assert.equal(normStats.cooldownSec, 0.5);
 
   // Insufficient stones/gold fails gracefully
   const brokePlayer = { ...INITIAL_PLAYER_STATE, gold: 0, stones: 0 };

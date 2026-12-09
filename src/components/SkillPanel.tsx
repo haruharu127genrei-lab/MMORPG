@@ -1,14 +1,20 @@
 import React, { useMemo, useState } from 'react';
 import {
-  PlayerState,
-  SkillDefinition,
   ALL_ACTIVE_SKILLS,
   NORMAL_ATTACK_SKILL,
+  PlayerState,
+  SKILL_BOOK_CATALOG,
+  SKILL_BOOK_ELEMENT_META,
   SKILL_MAX_LEVEL,
-  DEFAULT_EQUIPPED_SKILL_IDS,
-  getEquippedSkills,
+  SkillBookElement,
+  STARTER_SKILL_IDS,
+  SkillDefinition,
   getEffectiveSkillStats,
+  getEquippedSkills,
   getSkillEnhanceCost,
+  getSkillLevel,
+  getUnlockedSkillIds,
+  isSkillUnlocked,
 } from '../game/rules';
 
 interface SkillPanelProps {
@@ -16,408 +22,463 @@ interface SkillPanelProps {
   onCloseModal: () => void;
   onChangeSkillSlot: (slot: '1' | '2' | '3' | '4', skillId: string) => void;
   onEnhanceSkill: (skillId: string) => void;
+  onLearnSkillBook: (skillId: string) => void;
 }
 
-const SLOTS: Array<'1' | '2' | '3' | '4'> = ['1', '2', '3', '4'];
+type SkillTab = 'change' | 'enhance' | 'books';
+type BookFilter = 'all' | 'owned' | 'unlearned' | 'learned';
+
+function hexToCss(hex: number): string {
+  return `#${hex.toString(16).padStart(6, '0')}`;
+}
 
 export const SkillPanel: React.FC<SkillPanelProps> = ({
   player,
   onCloseModal,
   onChangeSkillSlot,
   onEnhanceSkill,
+  onLearnSkillBook,
 }) => {
-  const [activeTab, setActiveTab] = useState<'change' | 'enhance'>('change');
+  const [activeTab, setActiveTab] = useState<SkillTab>('change');
   const [selectedSlot, setSelectedSlot] = useState<'1' | '2' | '3' | '4'>('1');
+  const [bookFilter, setBookFilter] = useState<BookFilter>('all');
+  const [elementFilter, setElementFilter] = useState<'all' | SkillBookElement>('all');
+  const [searchQuery, setSearchQuery] = useState('');
 
-  const equippedSkills = useMemo(() => getEquippedSkills(player), [player]);
-  const equippedMap = player.equippedSkillIds || DEFAULT_EQUIPPED_SKILL_IDS;
+  const equippedSkills = getEquippedSkills(player);
+  const unlockedIds = useMemo(() => getUnlockedSkillIds(player), [player]);
+  const unlockedActiveSkills = useMemo(
+    () => ALL_ACTIVE_SKILLS.filter((s) => isSkillUnlocked(player, s.id)),
+    [player]
+  );
 
-  // Put normal attack + equipped skills first, then unequipped skills for enhancement view
-  const enhanceOrderSkills = useMemo(() => {
-    const equippedIdSet = new Set(equippedSkills.map((s) => s.id));
-    const reserve = ALL_ACTIVE_SKILLS.filter((s) => !equippedIdSet.has(s.id));
-    return [NORMAL_ATTACK_SKILL, ...equippedSkills, ...reserve];
-  }, [equippedSkills]);
+  const ownedBookTotal = useMemo(
+    () => Object.values(player.skillBooks || {}).reduce((sum, n) => sum + Math.max(0, n || 0), 0),
+    [player.skillBooks]
+  );
 
-  const findSlotForSkill = (skillId: string): '1' | '2' | '3' | '4' | null => {
-    for (const sl of SLOTS) {
-      if (equippedMap[sl] === skillId) return sl;
-    }
-    return null;
+  const filteredBooks = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return SKILL_BOOK_CATALOG.filter((book) => {
+      const ownedCount = player.skillBooks?.[book.skillId] || 0;
+      const unlocked = isSkillUnlocked(player, book.skillId);
+      if (bookFilter === 'owned' && ownedCount <= 0) return false;
+      if (bookFilter === 'unlearned' && unlocked) return false;
+      if (bookFilter === 'learned' && !unlocked) return false;
+      if (elementFilter !== 'all' && book.element !== elementFilter) return false;
+      if (
+        q &&
+        !book.skill.name.toLowerCase().includes(q) &&
+        !book.skill.fullName.toLowerCase().includes(q) &&
+        !book.skill.roleClue.toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      return true;
+    }).sort((a, b) => {
+      const aOwned = player.skillBooks?.[a.skillId] || 0;
+      const bOwned = player.skillBooks?.[b.skillId] || 0;
+      if (aOwned !== bOwned) return bOwned - aOwned;
+      const aUn = Number(isSkillUnlocked(player, a.skillId));
+      const bUn = Number(isSkillUnlocked(player, b.skillId));
+      return aUn - bUn;
+    });
+  }, [player, bookFilter, elementFilter, searchQuery]);
+
+  const enhanceableSkills: SkillDefinition[] = [NORMAL_ATTACK_SKILL, ...unlockedActiveSkills];
+
+  const getEquippedSlotForSkill = (skillId: string): '1' | '2' | '3' | '4' | null => {
+    const idx = equippedSkills.findIndex((s) => s.id === skillId);
+    if (idx === -1) return null;
+    return String(idx + 1) as '1' | '2' | '3' | '4';
   };
 
   return (
     <div
       role="dialog"
-      aria-label="スキルチェンジ・強化"
+      aria-label="スキルチェンジ・スキル強化・スキルブック"
       data-testid="skill-panel-modal"
-      className="bg-slate-950 border-2 border-cyan-500/70 rounded-2xl p-4 sm:p-5 w-[860px] max-w-full max-h-[86vh] flex flex-col shadow-2xl"
-      onClick={(e) => e.stopPropagation()}
+      className="bg-slate-950/96 border border-sky-500/60 rounded-2xl p-4 sm:p-5 w-[760px] max-w-[96vw] max-h-[88vh] flex flex-col shadow-2xl text-slate-100"
     >
       {/* Header */}
-      <div className="flex justify-between items-center border-b border-slate-800 pb-3 mb-3 shrink-0 gap-2">
+      <div className="flex flex-wrap justify-between items-start gap-2 border-b border-slate-800 pb-3 mb-3 shrink-0">
         <div>
-          <h3 className="text-lg font-bold text-cyan-300">
-            ⚡ スキルチェンジ・スキル強化
+          <h3 className="font-extrabold text-base sm:text-lg text-sky-300">
+            ⚡ スキル管理（スキルチェンジ・強化・スキルブック）
           </h3>
-          <p className="text-xs text-slate-400">
-            全12種のスキルから4枠のセット自由入替（無料）と、G・精錬魔石を使ったスキルLv強化（最大Lv.{SKILL_MAX_LEVEL}）
-          </p>
+          <div className="text-xs text-slate-400 font-mono-num mt-0.5">
+            習得済みスキル:{' '}
+            <strong className="text-white">
+              {unlockedIds.length} / {ALL_ACTIVE_SKILLS.length}
+            </strong>{' '}
+            · 所持スキルブック:{' '}
+            <strong className="text-indigo-300">{ownedBookTotal} 冊</strong> · 所持金:{' '}
+            <strong className="text-amber-300">{player.gold.toLocaleString()} G</strong> · 精錬魔石:{' '}
+            <strong className="text-purple-300">{player.stones} 個</strong>
+          </div>
         </div>
         <button
           type="button"
           onClick={onCloseModal}
-          className="text-slate-400 hover:text-white px-2.5 py-1 text-xs cursor-pointer shrink-0"
+          className="min-h-[36px] px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200 cursor-pointer"
         >
           閉じる [Esc]
         </button>
       </div>
 
-      {/* Resource & Current 4 Active Slots Bar */}
-      <div className="bg-slate-900/95 border border-slate-800 rounded-xl p-2.5 mb-2.5 shrink-0 space-y-2">
-        <div className="flex flex-wrap justify-between items-center gap-2 text-xs tabular-nums">
-          <div className="flex items-center gap-3">
-            <span className="text-slate-300 font-bold">現在の装備スキル [1〜4]:</span>
-            <span className="text-[10px] text-slate-400">
-              クリックでチェンジ先スロットを選択
-            </span>
-          </div>
-          <div className="flex items-center gap-3 font-extrabold">
-            <span className="text-amber-300">💰 {player.gold.toLocaleString()} G</span>
-            <span className="text-purple-300">💎 精錬魔石 {player.stones} 個</span>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-          {equippedSkills.map((sk) => {
-            const eff = getEffectiveSkillStats(player, sk);
-            const isSelected = selectedSlot === sk.key;
-            return (
-              <button
-                key={sk.key}
-                type="button"
-                data-testid={`skill-slot-card-${sk.key}`}
-                onClick={() => setSelectedSlot(sk.key)}
-                className={`p-2 rounded-lg border text-left transition cursor-pointer ${
-                  isSelected
-                    ? 'bg-cyan-950/70 border-cyan-400 ring-1 ring-cyan-400/70'
-                    : 'bg-slate-950 border-slate-800 hover:border-slate-600'
-                }`}
-              >
-                <div className="flex justify-between items-center gap-1 mb-0.5">
-                  <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-mono-num font-extrabold">
-                    スロット [{sk.key}]
-                  </span>
-                  <span className="px-1.5 py-0.5 rounded bg-indigo-500/25 text-indigo-200 text-[10px] font-mono-num font-bold">
-                    Lv.{eff.level}
-                  </span>
-                </div>
-                <div className="text-xs font-extrabold text-white truncate">
-                  {sk.name}
-                </div>
-                <div className="text-[10px] text-slate-400 font-mono-num truncate">
-                  威力{eff.baseDmg} · MP{eff.mpCost} · CT{eff.cooldownSec}s
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Main Mode Tabs: Skill Change | Skill Enhance */}
-      <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-900 border border-slate-800 rounded-lg mb-2.5 shrink-0">
+      {/* 3 Sub-Tabs */}
+      <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-slate-900 border border-slate-800 mb-3 shrink-0">
         <button
           type="button"
           data-testid="skill-tab-change"
           onClick={() => setActiveTab('change')}
-          className={`py-2 px-3 rounded-md text-xs font-extrabold transition cursor-pointer ${
+          className={`min-h-[38px] px-2.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition ${
             activeTab === 'change'
-              ? 'bg-cyan-500 text-slate-950'
+              ? 'bg-sky-500 text-slate-950 shadow'
               : 'text-slate-300 hover:bg-slate-800'
           }`}
         >
-          🔄 スキルチェンジ (セット入れ替え)
+          🔄 スキルチェンジ ({unlockedActiveSkills.length})
         </button>
         <button
           type="button"
           data-testid="skill-tab-enhance"
           onClick={() => setActiveTab('enhance')}
-          className={`py-2 px-3 rounded-md text-xs font-extrabold transition cursor-pointer ${
+          className={`min-h-[38px] px-2.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition ${
             activeTab === 'enhance'
-              ? 'bg-amber-500 text-slate-950'
+              ? 'bg-amber-500 text-slate-950 shadow'
               : 'text-slate-300 hover:bg-slate-800'
           }`}
         >
-          ⚡ スキル強化 (威力・体幹・CT強化)
+          ⚡ スキル強化 (上限Lv.{SKILL_MAX_LEVEL})
+        </button>
+        <button
+          type="button"
+          data-testid="skill-tab-books"
+          onClick={() => setActiveTab('books')}
+          className={`min-h-[38px] px-2.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition ${
+            activeTab === 'books'
+              ? 'bg-indigo-500 text-white shadow'
+              : 'text-slate-300 hover:bg-slate-800'
+          }`}
+        >
+          📖 スキルブック ({ownedBookTotal}冊)
         </button>
       </div>
 
-      {/* Scrollable Body */}
-      <div className="overflow-y-auto flex-1 pr-1 space-y-2.5 tabular-nums">
-        {activeTab === 'change' && (
-          <>
-            <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-2.5 flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-bold text-cyan-200">
-                チェンジ対象スロット:
-              </span>
-              <div className="flex items-center gap-1.5">
-                {SLOTS.map((sl) => (
-                  <button
-                    key={sl}
-                    type="button"
-                    data-testid={`select-target-slot-${sl}`}
-                    onClick={() => setSelectedSlot(sl)}
-                    className={`px-3 py-1 rounded text-xs font-extrabold cursor-pointer border transition ${
-                      selectedSlot === sl
-                        ? 'bg-cyan-500 text-slate-950 border-cyan-300'
-                        : 'bg-slate-950 text-slate-300 border-slate-700 hover:bg-slate-800'
-                    }`}
-                  >
-                    スロット [{sl}]
-                  </button>
-                ))}
-              </div>
+      {/* TAB 1: Skill Change (Strictly Unlocked Skills Only) */}
+      {activeTab === 'change' && (
+        <div className="overflow-y-auto space-y-3 pr-1 flex-1">
+          {/* Active 4 Slots */}
+          <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-3">
+            <div className="text-xs font-bold text-amber-300 mb-2">
+              変更先スロットを選択（現在: スロット [{selectedSlot}]）
             </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {ALL_ACTIVE_SKILLS.map((sk) => {
-                const eff = getEffectiveSkillStats(player, sk);
-                const currentInSlot = findSlotForSkill(sk.id);
-                const isInTargetSlot = currentInSlot === selectedSlot;
-                const hexCss = `#${sk.colorHex.toString(16).padStart(6, '0')}`;
-
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {(['1', '2', '3', '4'] as const).map((slot, idx) => {
+                const skill = equippedSkills[idx];
+                const lv = getSkillLevel(player, skill.id);
+                const eff = getEffectiveSkillStats(player, skill);
+                const active = selectedSlot === slot;
                 return (
-                  <div
-                    key={sk.id}
-                    data-testid={`skill-change-card-${sk.id}`}
-                    className={`rounded-xl border p-3 flex flex-col justify-between gap-2 ${
-                      isInTargetSlot
-                        ? 'bg-cyan-950/35 border-cyan-400/80'
-                        : currentInSlot
-                        ? 'bg-slate-900 border-amber-500/45'
-                        : 'bg-slate-900/90 border-slate-800'
+                  <button
+                    key={slot}
+                    type="button"
+                    data-testid={`skill-slot-select-${slot}`}
+                    onClick={() => setSelectedSlot(slot)}
+                    className={`rounded-lg border p-2.5 text-left transition cursor-pointer ${
+                      active
+                        ? 'border-sky-400 bg-sky-950/60'
+                        : 'border-slate-800 bg-slate-950/90 hover:border-slate-600'
                     }`}
                   >
-                    <div>
-                      <div className="flex justify-between items-start gap-2 mb-1">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <span
-                            className="w-2.5 h-2.5 rounded-full shrink-0 border border-white/40"
-                            style={{ backgroundColor: hexCss }}
-                          />
-                          <span className="text-sm font-extrabold text-white truncate">
-                            {sk.fullName}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-1 shrink-0">
-                          <span className="px-1.5 py-0.5 rounded bg-indigo-500/25 text-indigo-200 border border-indigo-400/40 text-[10px] font-bold">
-                            Lv.{eff.level}
-                          </span>
-                          {currentInSlot && (
-                            <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-400/50 text-[10px] font-extrabold">
-                              枠[{currentInSlot}]装着
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                      <p className="text-[11px] text-slate-300 mb-1.5">{sk.roleClue}</p>
-                      <div className="flex flex-wrap gap-1.5 text-[10px] font-mono-num text-slate-200">
-                        <span className="px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800">
-                          威力 {eff.baseDmg}
-                        </span>
-                        <span className="px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800">
-                          体幹 {eff.staggerDmg}
-                        </span>
-                        <span className="px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800 text-sky-300">
-                          MP {eff.mpCost}
-                        </span>
-                        <span className="px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800 text-amber-300">
-                          CT {eff.cooldownSec}s
-                        </span>
-                        <span className="px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800">
-                          範囲 {eff.radius}m
-                        </span>
-                        {eff.healAmount > 0 && (
-                          <span className="px-1.5 py-0.5 rounded bg-emerald-950/70 border border-emerald-500/40 text-emerald-300">
-                            回復 +{eff.healAmount}
-                          </span>
-                        )}
-                      </div>
+                    <div className="flex items-center justify-between text-[11px] mb-1">
+                      <span className="font-mono-num font-extrabold text-sky-300">[{slot}]</span>
+                      <span className="font-mono-num text-amber-300 font-bold">Lv.{lv}</span>
                     </div>
-
-                    <div className="flex justify-end pt-1">
-                      <button
-                        type="button"
-                        disabled={isInTargetSlot}
-                        data-testid={`equip-skill-btn-${sk.id}`}
-                        onClick={() => onChangeSkillSlot(selectedSlot, sk.id)}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-extrabold transition ${
-                          isInTargetSlot
-                            ? 'bg-slate-800 text-slate-500 cursor-default'
-                            : currentInSlot
-                            ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer'
-                            : 'bg-cyan-500 hover:bg-cyan-400 text-slate-950 cursor-pointer'
-                        }`}
-                      >
-                        {isInTargetSlot
-                          ? `スロット[${selectedSlot}]に装着中`
-                          : currentInSlot
-                          ? `枠[${currentInSlot}]と枠[${selectedSlot}]を入替`
-                          : `スロット[${selectedSlot}]にセット`}
-                      </button>
+                    <div className="text-xs font-extrabold text-white truncate">{skill.name}</div>
+                    <div className="text-[10px] text-slate-400 font-mono-num mt-0.5">
+                      威力 {eff.baseDmg} · CT {eff.cooldownSec}s
                     </div>
-                  </div>
+                  </button>
                 );
               })}
             </div>
-          </>
-        )}
+          </div>
 
-        {activeTab === 'enhance' && (
-          <div className="space-y-2">
-            <div className="bg-amber-950/25 border border-amber-500/40 rounded-xl px-3 py-2 text-[11px] text-amber-200">
-              ⚡ スキル強化は確定成功（失敗なし）：Lvが1上がるごとに <strong>基礎威力+14% · 体幹削り+8% · クールタイム短縮(-3.5%) · 回復+12%</strong>（3Lv毎に範囲+0.3m）！
+          {/* Unlocked Skills Assignable List */}
+          <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-bold text-white">
+                習得済みスキル一覧（初期4種＋スキルブック習得分）
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab('books')}
+                className="text-[11px] text-indigo-300 hover:text-indigo-200 underline cursor-pointer"
+              >
+                未習得スキルをスキルブックで増やす →
+              </button>
             </div>
+            <p className="text-[11px] text-slate-400">
+              初期状態では <strong>聖剣斬り・神聖裁き・絶対零度・神聖領域</strong> の4種のみ使用可能です。新しいスキルはモンスター・ボス討伐でスキルブックを入手し習得すると解放されます。
+            </p>
 
-            <div className="grid grid-cols-1 gap-2">
-              {enhanceOrderSkills.map((sk) => {
-                const eff = getEffectiveSkillStats(player, sk);
-                const nextPlayerPreview: PlayerState = {
-                  ...player,
-                  skillLevels: {
-                    ...(player.skillLevels || {}),
-                    [sk.id]: Math.min(SKILL_MAX_LEVEL, eff.level + 1),
-                  },
-                };
-                const nextEff = getEffectiveSkillStats(nextPlayerPreview, sk);
-                const cost = getSkillEnhanceCost(eff.level);
-                const canAfford =
-                  !cost.isMax &&
-                  player.gold >= cost.goldCost &&
-                  player.stones >= cost.stoneCost;
-                const isNormal = sk.id === NORMAL_ATTACK_SKILL.id;
-                const equippedSlot = isNormal ? null : findSlotForSkill(sk.id);
-
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {unlockedActiveSkills.map((skill) => {
+                const lv = getSkillLevel(player, skill.id);
+                const eff = getEffectiveSkillStats(player, skill);
+                const equippedInSlot = getEquippedSlotForSkill(skill.id);
+                const isStarter = (STARTER_SKILL_IDS as readonly string[]).includes(skill.id);
+                const accent = hexToCss(skill.colorHex);
                 return (
                   <div
-                    key={sk.id}
-                    data-testid={`skill-enhance-row-${sk.id}`}
-                    className={`rounded-xl border p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-                      isNormal || equippedSlot
-                        ? 'bg-slate-900 border-amber-500/45'
-                        : 'bg-slate-900/70 border-slate-800'
-                    }`}
+                    key={skill.id}
+                    className="rounded-lg border border-slate-800 bg-slate-950/90 p-2.5 flex flex-col justify-between gap-2"
+                    style={{ borderLeftWidth: 4, borderLeftColor: accent }}
                   >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-1.5 mb-1">
-                        <span className="px-2 py-0.5 rounded bg-indigo-500/25 text-indigo-200 border border-indigo-400/50 text-[10px] font-extrabold font-mono-num">
-                          Lv.{eff.level} / {SKILL_MAX_LEVEL}
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-extrabold text-white truncate">
+                          {skill.name}
                         </span>
-                        {isNormal ? (
-                          <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 text-[10px] font-extrabold">
-                            通常攻撃 (CT0秒)
-                          </span>
-                        ) : equippedSlot ? (
-                          <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-200 border border-cyan-400/40 text-[10px] font-extrabold">
-                            装備中 枠[{equippedSlot}]
-                          </span>
-                        ) : (
-                          <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-400 text-[10px] font-bold">
-                            控えスキル
-                          </span>
-                        )}
-                        <span className="text-sm font-extrabold text-white truncate">
-                          {sk.fullName}
+                        <span className="text-[10px] font-mono-num text-amber-300 shrink-0">
+                          Lv.{lv} {isStarter ? '· 初期' : '· 習得済'}
                         </span>
                       </div>
-
-                      <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono-num text-slate-300">
-                        <span>
-                          威力: <strong className="text-white">{eff.baseDmg}</strong>
-                          {!cost.isMax && (
-                            <span className="text-emerald-300"> → {nextEff.baseDmg}</span>
-                          )}
-                        </span>
-                        <span>
-                          体幹: <strong className="text-white">{eff.staggerDmg}</strong>
-                          {!cost.isMax && (
-                            <span className="text-emerald-300"> → {nextEff.staggerDmg}</span>
-                          )}
-                        </span>
-                        {sk.cooldownSec > 0 && (
-                          <span>
-                            CT: <strong className="text-white">{eff.cooldownSec}s</strong>
-                            {!cost.isMax && nextEff.cooldownSec < eff.cooldownSec && (
-                              <span className="text-cyan-300"> → {nextEff.cooldownSec}s</span>
-                            )}
-                          </span>
-                        )}
-                        <span>
-                          範囲: <strong className="text-white">{eff.radius}m</strong>
-                          {!cost.isMax && nextEff.radius > eff.radius && (
-                            <span className="text-amber-300"> → {nextEff.radius}m</span>
-                          )}
-                        </span>
-                        {eff.healAmount > 0 && (
-                          <span>
-                            回復: <strong className="text-emerald-300">{eff.healAmount}</strong>
-                            {!cost.isMax && (
-                              <span className="text-emerald-200"> → {nextEff.healAmount}</span>
-                            )}
-                          </span>
-                        )}
+                      <div className="text-[10px] text-slate-400 truncate mt-0.5">
+                        {skill.fullName} — {skill.roleClue}
+                      </div>
+                      <div className="text-[10px] text-slate-300 font-mono-num mt-1">
+                        威力 {eff.baseDmg} · 体幹 {eff.staggerDmg} · MP {eff.mpCost} · CT {eff.cooldownSec}s
+                        {eff.healAmount > 0 ? ` · 回復 +${eff.healAmount}` : ''}
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-between sm:justify-end gap-2.5 shrink-0">
-                      {!cost.isMax ? (
-                        <div className="text-right text-[10px] font-mono-num leading-tight">
-                          <div
-                            className={
-                              player.gold >= cost.goldCost ? 'text-amber-300' : 'text-red-400'
-                            }
-                          >
-                            {cost.goldCost.toLocaleString()} G
-                          </div>
-                          <div
-                            className={
-                              player.stones >= cost.stoneCost
-                                ? 'text-purple-300'
-                                : 'text-red-400'
-                            }
-                          >
-                            精錬魔石 {cost.stoneCost} 個
-                          </div>
-                        </div>
-                      ) : (
-                        <span className="text-xs font-extrabold text-amber-300">
-                          ★ MAX到達 ★
-                        </span>
-                      )}
-
-                      <button
-                        type="button"
-                        disabled={!canAfford}
-                        data-testid={`enhance-skill-btn-${sk.id}`}
-                        onClick={() => onEnhanceSkill(sk.id)}
-                        className={`px-3.5 py-2 rounded-lg text-xs font-extrabold transition ${
-                          cost.isMax
-                            ? 'bg-amber-500/20 text-amber-300 border border-amber-400/40 cursor-default'
-                            : canAfford
-                            ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer shadow'
-                            : 'bg-slate-800 text-slate-500 cursor-not-allowed'
-                        }`}
-                      >
-                        {cost.isMax ? '最大強化済' : `⚡ 強化 (Lv.${eff.level + 1})`}
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      data-testid={`equip-skill-btn-${skill.id}`}
+                      onClick={() => onChangeSkillSlot(selectedSlot, skill.id)}
+                      className={`w-full min-h-[32px] rounded-lg text-[11px] font-bold cursor-pointer transition ${
+                        equippedInSlot === selectedSlot
+                          ? 'bg-emerald-700/60 text-emerald-200 border border-emerald-500/50'
+                          : 'bg-sky-600 hover:bg-sky-500 text-white'
+                      }`}
+                    >
+                      {equippedInSlot === selectedSlot
+                        ? `スロット[${selectedSlot}]にセット中`
+                        : equippedInSlot
+                        ? `スロット[${equippedInSlot}]と入替して[${selectedSlot}]へ`
+                        : `スロット[${selectedSlot}]にセット`}
+                    </button>
                   </div>
                 );
               })}
             </div>
           </div>
-        )}
-      </div>
+        </div>
+      )}
+
+      {/* TAB 2: Skill Enhancement (Normal Attack + Unlocked Skills Only) */}
+      {activeTab === 'enhance' && (
+        <div className="overflow-y-auto space-y-2.5 pr-1 flex-1">
+          <div className="rounded-lg border border-slate-800 bg-slate-900/75 px-3 py-2 text-[11px] text-slate-300">
+            習得済みスキルと通常攻撃（Eキー・CT 0.5秒）を最大 Lv.{SKILL_MAX_LEVEL} まで強化できます。未習得スキルはスキルブック習得後に強化可能になります。
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {enhanceableSkills.map((skill) => {
+              const lv = getSkillLevel(player, skill.id);
+              const eff = getEffectiveSkillStats(player, skill);
+              const cost = getSkillEnhanceCost(lv);
+              const canAfford =
+                !cost.isMax && player.gold >= cost.goldCost && player.stones >= cost.stoneCost;
+              const isNormal = skill.id === NORMAL_ATTACK_SKILL.id;
+
+              return (
+                <div
+                  key={skill.id}
+                  className="rounded-xl border border-slate-800 bg-slate-900/90 p-3 flex flex-col justify-between gap-2"
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-extrabold text-white">
+                        {isNormal ? '⚔️ ' : ''}
+                        {skill.name}
+                      </span>
+                      <span className="text-xs font-mono-num font-bold text-amber-300">
+                        Lv.{lv} / {SKILL_MAX_LEVEL}
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-slate-400 mt-0.5">{skill.roleClue}</div>
+                    <div className="text-[11px] text-slate-200 font-mono-num mt-1.5">
+                      威力 {eff.baseDmg} · 体幹 {eff.staggerDmg} · CT {eff.cooldownSec}秒 · 範囲 {eff.radius}m
+                    </div>
+                  </div>
+
+                  {cost.isMax ? (
+                    <div className="text-center py-1.5 rounded-lg bg-emerald-950/60 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold">
+                      MAX到達
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid={`enhance-skill-btn-${skill.id}`}
+                      disabled={!canAfford}
+                      onClick={() => onEnhanceSkill(skill.id)}
+                      className="w-full min-h-[34px] rounded-lg bg-amber-500 hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 text-[11px] font-extrabold font-mono-num cursor-pointer transition"
+                    >
+                      強化する ({cost.goldCost.toLocaleString()} G + 魔石{cost.stoneCost})
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: Skill Books (50 New Varieties + Classic Extra Skill Books) */}
+      {activeTab === 'books' && (
+        <div className="flex flex-col flex-1 min-h-0 space-y-2.5">
+          {/* Drop Rate Guide */}
+          <div className="rounded-xl border border-indigo-500/40 bg-indigo-950/25 px-3 py-2 text-[11px] text-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
+            <span>
+              <strong>ドロップ率：</strong> 通常モンスター <strong className="text-sky-300">1%</strong> · BOSS{' '}
+              <strong className="text-amber-300">5%</strong> · レイドボス{' '}
+              <strong className="text-rose-300">7%</strong> · ボスラッシュ <strong className="text-slate-400">0%（対象外）</strong>
+            </span>
+            <span className="font-mono-num text-indigo-300 font-bold">
+              全{SKILL_BOOK_CATALOG.length}種（新規50種追加）
+            </span>
+          </div>
+
+          {/* Filter & Search Bar */}
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            {(
+              [
+                { id: 'all', label: `すべて (${SKILL_BOOK_CATALOG.length})` },
+                { id: 'owned', label: `所持中 (${ownedBookTotal})` },
+                { id: 'unlearned', label: '未習得' },
+                { id: 'learned', label: '習得済み' },
+              ] as const
+            ).map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setBookFilter(f.id)}
+                className={`min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-bold cursor-pointer ${
+                  bookFilter === f.id
+                    ? 'bg-indigo-500 text-white'
+                    : 'bg-slate-900 border border-slate-800 text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
+
+            <select
+              value={elementFilter}
+              onChange={(e) => setElementFilter(e.target.value as 'all' | SkillBookElement)}
+              aria-label="属性フィルター"
+              className="min-h-[32px] rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-200"
+            >
+              <option value="all">全属性</option>
+              {(Object.keys(SKILL_BOOK_ELEMENT_META) as SkillBookElement[]).map((el) => (
+                <option key={el} value={el}>
+                  {SKILL_BOOK_ELEMENT_META[el].icon} {SKILL_BOOK_ELEMENT_META[el].label}
+                </option>
+              ))}
+            </select>
+
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="スキル名・効果で検索..."
+              className="flex-1 min-w-[150px] min-h-[32px] rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-indigo-400"
+            />
+          </div>
+
+          {/* Skill Book Catalog List */}
+          <div className="overflow-y-auto flex-1 space-y-1.5 pr-1">
+            {filteredBooks.length === 0 ? (
+              <div className="py-10 text-center text-xs text-slate-400">
+                条件に一致するスキルブックはありません。
+              </div>
+            ) : (
+              filteredBooks.map((book) => {
+                const owned = player.skillBooks?.[book.skillId] || 0;
+                const unlocked = isSkillUnlocked(player, book.skillId);
+                const elMeta = SKILL_BOOK_ELEMENT_META[book.element];
+
+                return (
+                  <div
+                    key={book.skillId}
+                    className={`rounded-lg border px-3 py-2.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 text-xs ${
+                      owned > 0
+                        ? 'border-indigo-400/60 bg-indigo-950/30'
+                        : unlocked
+                        ? 'border-emerald-500/35 bg-slate-900/80'
+                        : 'border-slate-800 bg-slate-950/80'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-extrabold text-white">
+                          {elMeta.icon} {book.skill.name}
+                        </span>
+                        <span className="text-[10px] text-slate-400">
+                          {elMeta.label} · {book.rarity}
+                        </span>
+                        {unlocked ? (
+                          <span className="text-[10px] font-bold text-emerald-300">習得済み</span>
+                        ) : (
+                          <span className="text-[10px] font-bold text-slate-500">未習得</span>
+                        )}
+                        {owned > 0 && (
+                          <span className="text-[11px] font-mono-num font-extrabold text-amber-300">
+                            所持 ×{owned}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-300 mt-0.5">
+                        {book.skill.fullName} — {book.skill.roleClue}
+                      </div>
+                      <div className="text-[10px] text-slate-400 font-mono-num mt-0.5">
+                        威力 {book.skill.baseDmg} · 体幹 {book.skill.staggerDmg} · MP {book.skill.mpCost} · CT{' '}
+                        {book.skill.cooldownSec}s · 範囲 {book.skill.radius}m
+                        {book.skill.healAmount ? ` · 回復 +${book.skill.healAmount}` : ''}
+                      </div>
+                    </div>
+
+                    <div className="shrink-0">
+                      {owned > 0 ? (
+                        <button
+                          type="button"
+                          data-testid={`learn-skillbook-btn-${book.skillId}`}
+                          onClick={() => onLearnSkillBook(book.skillId)}
+                          className={`min-h-[34px] px-3 rounded-lg text-[11px] font-extrabold cursor-pointer transition ${
+                            unlocked
+                              ? 'bg-slate-800 hover:bg-slate-700 text-amber-200'
+                              : 'bg-indigo-500 hover:bg-indigo-400 text-white shadow'
+                          }`}
+                        >
+                          {unlocked ? '研究分解 (+魔石2 / +300G)' : '📖 習得する'}
+                        </button>
+                      ) : unlocked ? (
+                        <span className="text-[11px] text-emerald-400 font-bold px-2">使用可能</span>
+                      ) : (
+                        <span className="text-[11px] text-slate-500 px-2">ドロップ待ち</span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

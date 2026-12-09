@@ -1,27 +1,33 @@
-import React, { useMemo, useState, useEffect } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
-  PlayerState,
-  EquipmentItem,
-  EquipmentSlot,
-  EquipmentRarityId,
+  ALL_EQUIPMENT_SLOTS,
+  AUTHENTIC_CRAFTING_MATERIALS,
   AutoSellSettings,
-  DEFAULT_AUTO_SELL_SETTINGS,
-  EQUIPMENT_RARITIES,
-  MONSTER_DROP_ITEMS,
+  BUYBACK_CATALOG,
+  BuybackItemConfig,
   COMBAT_ITEMS,
   CombatItemDefinition,
+  DEFAULT_AUTO_SELL_SETTINGS,
+  EQUIPMENT_RARITIES,
+  EquipmentItem,
+  EquipmentRarityId,
+  EquipmentSlot,
   FISH_SPECIES,
-  RECIPES,
-  BuybackItemConfig,
-  ALL_EQUIPMENT_SLOTS,
+  MONSTER_DROP_ITEMS,
+  PlayerState,
+  SKILL_BOOK_BY_ID,
+  SKILL_BOOK_ELEMENT_META,
+  computeEquipmentBonuses,
+  getEquipmentRarityBorderClass,
+  getEquipmentRarityFrameClass,
   getEquipmentRarityInfo,
-  getEquipmentSlotLabel,
   getEquipmentSlotIcon,
+  getEquipmentSlotLabel,
   getEquippedItemForSlot,
-  getAlchemyProgress,
-  summarizeOwnedEquipment,
-  computeEquipmentDiffAgainstEquipped,
+  getGearEnhanceLv,
   isEquipmentLocked,
+  isSkillUnlocked,
+  normalizeEquipmentSlot,
 } from '../game/rules';
 import { AdventureJournalState } from '../game/journal';
 
@@ -50,34 +56,43 @@ interface InventoryPanelProps {
   onUpdateAutoSellSettings: (settings: AutoSellSettings) => void;
   onExecuteAutoSell: () => void;
   onToggleLockEquipment: (itemId: string) => void;
-  onEquipBestGear: () => PresetSwitchToast | null;
+  onEquipBestGear: () => void;
+  onLearnSkillBook?: (skillId: string) => void;
 }
 
-type SortMode = 'rarity_desc' | 'rarity_asc' | 'slot' | 'atk_desc';
-type SlotFilter = 'all' | EquipmentSlot;
-type MaterialSubFilter = 'all' | 'drops' | 'gather' | 'consumables';
+type InventoryTab = 'equipment' | 'materials' | 'tools';
+type MaterialCategoryFilter = 'all' | 'craft_relic' | 'monster_drop' | 'gathering' | 'fish';
+type EquipSlotFilter = 'all' | EquipmentSlot;
+type EquipSortBy = 'rarity_desc' | 'atk_desc' | 'hp_desc';
 
-const SLOT_ORDER: Record<EquipmentSlot, number> = {
-  weapon: 0,
-  head: 1,
-  chest: 2,
-  legs: 3,
-  boots: 4,
-  accessory: 5,
-};
+interface UnifiedMaterialRow {
+  id: string;
+  name: string;
+  icon: string;
+  category: Exclude<MaterialCategoryFilter, 'all'>;
+  categoryLabel: string;
+  sourceLabel: string;
+  count: number;
+  unitPrice: number;
+  buybackItem: BuybackItemConfig | null;
+}
 
-const GATHERING_DEFINITIONS = [
-  { name: '生命の薬草', icon: '🌿', desc: '薬草採取で獲得（高純度エリクサー素材）', unitPrice: 180 },
-  { name: '青銅の鉱脈', icon: '🪨', desc: '鉱脈採掘で獲得（武具鍛造・売却向け）', unitPrice: 240 },
-  { name: '星辰の魔晶石', icon: '🔮', desc: '魔晶石採取で獲得（星辰の覚醒秘薬素材）', unitPrice: 480 },
-  { name: 'ドラゴンの霜降り肉', icon: '🥩', desc: '竜系討伐で獲得（強壮ステーキ素材）', unitPrice: 520 },
+const GATHERING_DEFINITIONS: Array<{
+  name: string;
+  icon: string;
+  source: string;
+  unitPrice: number;
+}> = [
+  { name: '生命の薬草', icon: '🌿', source: 'フィールド採取', unitPrice: 8 },
+  { name: '青銅の鉱脈', icon: '⛏️', source: 'フィールド採掘', unitPrice: 12 },
+  { name: '星辰の魔晶石', icon: '💎', source: '希少鉱脈・討伐', unitPrice: 30 },
+  { name: 'ドラゴンの霜降り肉', icon: '🥩', source: '強敵・竜種ドロップ', unitPrice: 45 },
 ];
 
 export const InventoryPanel: React.FC<InventoryPanelProps> = ({
   player,
   materials,
   fishCounts,
-  journal,
   onCloseModal,
   onEquipBagItem,
   onDismantleItem,
@@ -91,1145 +106,766 @@ export const InventoryPanel: React.FC<InventoryPanelProps> = ({
   onExecuteAutoSell,
   onToggleLockEquipment,
   onEquipBestGear,
+  onLearnSkillBook,
 }) => {
-  const [activeTab, setActiveTab] = useState<'equipment' | 'materials'>('equipment');
-  const [slotFilter, setSlotFilter] = useState<SlotFilter>('all');
-  const [rarityFilter, setRarityFilter] = useState<'all' | EquipmentRarityId>('all');
-  const [sortMode, setSortMode] = useState<SortMode>('rarity_desc');
-  const [showGroupedSummary, setShowGroupedSummary] = useState(false);
-  const [materialFilter, setMaterialFilter] = useState<MaterialSubFilter>('all');
+  const [activeTab, setActiveTab] = useState<InventoryTab>('equipment');
+  const [slotFilter, setSlotFilter] = useState<EquipSlotFilter>('all');
+  const [equipSort, setEquipSort] = useState<EquipSortBy>('rarity_desc');
+  const [equipSearch, setEquipSearch] = useState('');
+
+  const [materialCategory, setMaterialCategory] = useState<MaterialCategoryFilter>('all');
+  const [materialSearch, setMaterialSearch] = useState('');
+  const [ownedOnly, setOwnedOnly] = useState(true);
   const [presetToast, setPresetToast] = useState<PresetSwitchToast | null>(null);
 
-  useEffect(() => {
-    if (!presetToast) return;
-    const timer = window.setTimeout(() => setPresetToast(null), 4200);
-    return () => window.clearTimeout(timer);
-  }, [presetToast]);
-
-  const alchemy = useMemo(() => getAlchemyProgress(player), [player]);
-  const presets = player.equipmentPresets || [null, null, null];
-  const autoSell = player.autoSellSettings || DEFAULT_AUTO_SELL_SETTINGS;
-
-  const eqSummary = useMemo(() => summarizeOwnedEquipment(player), [player]);
   const bagItems = player.equipmentBag || [];
+  const eqBonuses = computeEquipmentBonuses(player);
+  const autoSell = player.autoSellSettings || DEFAULT_AUTO_SELL_SETTINGS;
+  const presets = player.equipmentPresets || [null, null, null];
 
-  const monsterDropsOwnedTotal = useMemo(
-    () => MONSTER_DROP_ITEMS.reduce((sum, d) => sum + (materials[d.name] || 0), 0),
-    [materials]
-  );
-  const gatheringOwnedTotal = useMemo(
-    () => GATHERING_DEFINITIONS.reduce((sum, g) => sum + (materials[g.name] || 0), 0),
-    [materials]
-  );
-  const combatItemsOwnedTotal = useMemo(
-    () => COMBAT_ITEMS.reduce((sum, c) => sum + (player.combatItems?.[c.id] || 0), 0),
-    [player.combatItems]
-  );
-  const fishOwnedTotal = useMemo(
-    () => FISH_SPECIES.reduce((sum, f) => sum + (fishCounts[f.id] || 0), 0),
-    [fishCounts]
-  );
+  const ownedSkillBooks = useMemo(() => {
+    const entries = Object.entries(player.skillBooks || {})
+      .filter(([, count]) => count > 0)
+      .map(([skillId, count]) => ({
+        skillId,
+        count,
+        book: SKILL_BOOK_BY_ID[skillId] || null,
+        unlocked: isSkillUnlocked(player, skillId),
+      }))
+      .filter((entry) => entry.book !== null);
+    return entries.sort((a, b) => Number(a.unlocked) - Number(b.unlocked) || b.count - a.count);
+  }, [player]);
 
-  // Also detect any dynamic material keys in `materials` not covered by static definitions
-  const knownMaterialNames = useMemo(() => {
-    const s = new Set<string>();
-    MONSTER_DROP_ITEMS.forEach((d) => s.add(d.name));
-    GATHERING_DEFINITIONS.forEach((g) => s.add(g.name));
-    return s;
-  }, []);
-
-  const extraMaterialEntries = useMemo(
-    () =>
-      Object.entries(materials)
-        .filter(([name, qty]) => !knownMaterialNames.has(name) && qty > 0)
-        .sort((a, b) => b[1] - a[1]),
-    [materials, knownMaterialNames]
+  const totalSkillBookCount = useMemo(
+    () => ownedSkillBooks.reduce((sum, entry) => sum + entry.count, 0),
+    [ownedSkillBooks]
   );
 
-  const extraMaterialsTotal = useMemo(
-    () => extraMaterialEntries.reduce((sum, [, qty]) => sum + qty, 0),
-    [extraMaterialEntries]
-  );
+  // Build unified, cleanly categorized material rows
+  const allMaterialRows = useMemo<UnifiedMaterialRow[]>(() => {
+    const rows: UnifiedMaterialRow[] = [];
+    const seenNames = new Set<string>();
 
-  const allMaterialsTotalCount =
-    monsterDropsOwnedTotal +
-    gatheringOwnedTotal +
-    combatItemsOwnedTotal +
-    fishOwnedTotal +
-    extraMaterialsTotal +
-    player.stones +
-    (player.equipShards || 0) +
-    (player.guildMedals || 0);
+    // 1. Authentic crafting relics
+    for (const mat of AUTHENTIC_CRAFTING_MATERIALS) {
+      seenNames.add(mat.name);
+      rows.push({
+        id: `craft_${mat.id}`,
+        name: mat.name,
+        icon: mat.icon,
+        category: 'craft_relic',
+        categoryLabel: '鍛造遺品',
+        sourceLabel: mat.sourceHint,
+        count: materials[mat.name] || 0,
+        unitPrice: mat.sellPrice,
+        buybackItem: BUYBACK_CATALOG.find((b) => b.name === mat.name) || null,
+      });
+    }
 
-  const slotLabel = (slot: EquipmentSlot): string => getEquipmentSlotLabel(slot);
+    // 2. Gathering materials
+    for (const g of GATHERING_DEFINITIONS) {
+      seenNames.add(g.name);
+      rows.push({
+        id: `gather_${g.name}`,
+        name: g.name,
+        icon: g.icon,
+        category: 'gathering',
+        categoryLabel: '採取素材',
+        sourceLabel: g.source,
+        count: materials[g.name] || 0,
+        unitPrice: g.unitPrice,
+        buybackItem: BUYBACK_CATALOG.find((b) => b.name === g.name) || null,
+      });
+    }
 
-  const slotIcon = (slot: EquipmentSlot): string => getEquipmentSlotIcon(slot);
+    // 3. Monster drop items
+    for (const drop of MONSTER_DROP_ITEMS) {
+      if (seenNames.has(drop.name)) continue;
+      seenNames.add(drop.name);
+      rows.push({
+        id: `drop_${drop.id}`,
+        name: drop.name,
+        icon: '📦',
+        category: 'monster_drop',
+        categoryLabel: '討伐ドロップ',
+        sourceLabel: drop.sourceMonster,
+        count: materials[drop.name] || 0,
+        unitPrice: drop.unitPrice,
+        buybackItem: BUYBACK_CATALOG.find((b) => b.name === drop.name) || null,
+      });
+    }
 
-  // Filtered & sorted Equipment Bag items
+    // 4. Fish catches
+    for (const fish of FISH_SPECIES) {
+      rows.push({
+        id: `fish_${fish.id}`,
+        name: fish.name,
+        icon: '🐟',
+        category: 'fish',
+        categoryLabel: '釣り釣果',
+        sourceLabel: `${fish.rarity} 釣り堀`,
+        count: fishCounts[fish.id] || 0,
+        unitPrice: Math.min(300, fish.goldValue),
+        buybackItem: null,
+      });
+    }
+
+    // 5. Any extra custom materials in state
+    for (const [name, count] of Object.entries(materials)) {
+      if (seenNames.has(name) || count <= 0) continue;
+      seenNames.add(name);
+      const buy = BUYBACK_CATALOG.find((b) => b.name === name) || null;
+      rows.push({
+        id: `extra_${name}`,
+        name,
+        icon: '🧺',
+        category: 'gathering',
+        categoryLabel: 'その他素材',
+        sourceLabel: '冒険の入手品',
+        count,
+        unitPrice: buy?.unitPrice || 10,
+        buybackItem: buy,
+      });
+    }
+
+    return rows;
+  }, [materials, fishCounts]);
+
+  const materialCategoryCounts = useMemo(() => {
+    const counts = {
+      all: 0,
+      craft_relic: 0,
+      monster_drop: 0,
+      gathering: 0,
+      fish: 0,
+    };
+    for (const r of allMaterialRows) {
+      counts.all += r.count;
+      counts[r.category] += r.count;
+    }
+    return counts;
+  }, [allMaterialRows]);
+
+  const filteredMaterials = useMemo(() => {
+    const q = materialSearch.trim().toLowerCase();
+    return allMaterialRows
+      .filter((row) => {
+        if (ownedOnly && row.count <= 0) return false;
+        if (materialCategory !== 'all' && row.category !== materialCategory) return false;
+        if (q && !row.name.toLowerCase().includes(q) && !row.sourceLabel.toLowerCase().includes(q)) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => b.count - a.count || b.unitPrice - a.unitPrice);
+  }, [allMaterialRows, ownedOnly, materialCategory, materialSearch]);
+
   const filteredBagItems = useMemo(() => {
-    const list = bagItems.filter((item) => {
-      if (slotFilter !== 'all' && item.slot !== slotFilter) return false;
-      if (rarityFilter !== 'all' && item.rarity !== rarityFilter) return false;
-      return true;
-    });
-
-    return list.slice().sort((a, b) => {
-      const rankA = getEquipmentRarityInfo(a.rarity).rankIndex;
-      const rankB = getEquipmentRarityInfo(b.rarity).rankIndex;
-      if (sortMode === 'rarity_desc') {
-        if (rankB !== rankA) return rankB - rankA;
-        if (b.atkBonus !== a.atkBonus) return b.atkBonus - a.atkBonus;
-        return SLOT_ORDER[a.slot] - SLOT_ORDER[b.slot];
-      }
-      if (sortMode === 'rarity_asc') {
-        if (rankA !== rankB) return rankA - rankB;
-        if (a.atkBonus !== b.atkBonus) return a.atkBonus - b.atkBonus;
-        return SLOT_ORDER[a.slot] - SLOT_ORDER[b.slot];
-      }
-      if (sortMode === 'slot') {
-        if (SLOT_ORDER[a.slot] !== SLOT_ORDER[b.slot]) {
-          return SLOT_ORDER[a.slot] - SLOT_ORDER[b.slot];
+    const q = equipSearch.trim().toLowerCase();
+    return bagItems
+      .filter((item) => {
+        if (slotFilter !== 'all' && normalizeEquipmentSlot(item.slot) !== slotFilter) return false;
+        if (q && !item.baseName.toLowerCase().includes(q) && !item.rarity.toLowerCase().includes(q)) {
+          return false;
         }
-        return rankB - rankA;
-      }
-      // atk_desc
-      if (b.atkBonus !== a.atkBonus) return b.atkBonus - a.atkBonus;
-      return rankB - rankA;
-    });
-  }, [bagItems, slotFilter, rarityFilter, sortMode]);
+        return true;
+      })
+      .sort((a, b) => {
+        if (equipSort === 'atk_desc') return b.atkBonus - a.atkBonus;
+        if (equipSort === 'hp_desc') return b.maxHpBonus - a.maxHpBonus;
+        const ra = getEquipmentRarityInfo(a.rarity).rankIndex;
+        const rb = getEquipmentRarityInfo(b.rarity).rankIndex;
+        return rb - ra || b.atkBonus - a.atkBonus;
+      });
+  }, [bagItems, slotFilter, equipSort, equipSearch]);
 
-  // Filtered & sorted Grouped Summary items
-  const filteredGroups = useMemo(() => {
-    const list = eqSummary.groups.filter((g) => {
-      if (slotFilter !== 'all' && g.slot !== slotFilter) return false;
-      if (rarityFilter !== 'all' && g.rarity !== rarityFilter) return false;
-      return true;
-    });
-
-    return list.slice().sort((a, b) => {
-      const rankA = getEquipmentRarityInfo(a.rarity).rankIndex;
-      const rankB = getEquipmentRarityInfo(b.rarity).rankIndex;
-      if (sortMode === 'rarity_desc') {
-        if (rankB !== rankA) return rankB - rankA;
-        return b.totalCount - a.totalCount;
-      }
-      if (sortMode === 'rarity_asc') {
-        if (rankA !== rankB) return rankA - rankB;
-        return b.totalCount - a.totalCount;
-      }
-      if (sortMode === 'slot') {
-        if (SLOT_ORDER[a.slot] !== SLOT_ORDER[b.slot]) {
-          return SLOT_ORDER[a.slot] - SLOT_ORDER[b.slot];
-        }
-        return rankB - rankA;
-      }
-      if (b.atkBonus !== a.atkBonus) return b.atkBonus - a.atkBonus;
-      return rankB - rankA;
-    });
-  }, [eqSummary.groups, slotFilter, rarityFilter, sortMode]);
+  const handleApplyPreset = (slotIndex: 1 | 2 | 3) => {
+    const res = onApplyEquipmentPreset(slotIndex);
+    if (res) {
+      setPresetToast(res);
+      window.setTimeout(() => {
+        setPresetToast((prev) => (prev === res ? null : prev));
+      }, 3200);
+    }
+  };
 
   return (
     <div
       role="dialog"
-      aria-label="所持装備・全素材インベントリ"
-      data-testid="inventory-modal"
-      className="bg-slate-950/95 border border-emerald-400/70 rounded-xl p-4 sm:p-5 w-[720px] max-w-[96vw] max-h-[89vh] flex flex-col shadow-2xl"
+      aria-label="インベントリ・装備袋＆全素材カウント"
+      data-testid="inventory-panel-modal"
+      className="bg-slate-950/96 border border-slate-700 rounded-2xl p-4 sm:p-5 w-[820px] max-w-[96vw] max-h-[88vh] flex flex-col shadow-2xl text-slate-100"
     >
-      {/* Header */}
-      <div className="flex justify-between items-start border-b border-slate-800 pb-2.5 mb-2.5 shrink-0">
+      {/* Clean Top Header */}
+      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-800 pb-3 mb-3 shrink-0">
         <div>
-          <h3 className="font-bold text-base sm:text-lg text-emerald-300">
-            🎒 インベントリ・装備袋 ＆ 全素材カウント (持ち物 [I])
+          <h3 className="font-extrabold text-base sm:text-lg text-amber-300 tracking-tight">
+            🎒 インベントリ・装備袋 ＆ 全素材一覧
           </h3>
-          <p className="text-[11px] text-slate-400 mt-0.5 tabular-nums">
-            <span className="text-amber-300 font-bold">Lv.{player.level} {player.job}</span> · 装備計 {eqSummary.totalOwned}個 (装備中{eqSummary.equippedCount} / 装備袋
-            {eqSummary.bagCount}/24) · 全素材・消耗品・釣果 計 {allMaterialsTotalCount}個
-          </p>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400 font-mono-num mt-1">
+            <span>
+              所持金 <strong className="text-amber-300">{player.gold.toLocaleString()} G</strong>
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              精錬魔石 <strong className="text-purple-300">{player.stones.toLocaleString()}</strong>
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              装備結晶 <strong className="text-cyan-300">{(player.equipShards || 0).toLocaleString()}</strong>
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              装備袋 <strong className="text-white">{bagItems.length}/24</strong>
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              全素材 <strong className="text-emerald-300">{materialCategoryCounts.all.toLocaleString()}個</strong>
+            </span>
+          </div>
         </div>
         <button
           type="button"
-          aria-label="持ち物一覧を閉じる"
           onClick={onCloseModal}
-          className="text-slate-400 hover:text-white px-2 py-1 text-xs cursor-pointer"
+          className="min-h-[36px] px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-200 cursor-pointer"
         >
           閉じる [Esc]
         </button>
       </div>
 
-      {/* Key Totals Bar */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-2.5 shrink-0 text-xs tabular-nums">
-        <div className="bg-slate-900 border border-slate-800 rounded-lg p-2">
-          <div className="text-[10px] text-slate-400">装備袋 / 装備総数</div>
-          <div className="font-extrabold text-amber-300 mt-0.5">
-            {eqSummary.bagCount}/24袋 (計{eqSummary.totalOwned}個)
-          </div>
-        </div>
-        <div className="bg-slate-900 border border-slate-800 rounded-lg p-2">
-          <div className="text-[10px] text-slate-400">モンスター討伐ドロップ</div>
-          <div className="font-extrabold text-emerald-300 mt-0.5">{monsterDropsOwnedTotal} 個</div>
-        </div>
-        <div className="bg-slate-900 border border-slate-800 rounded-lg p-2">
-          <div className="text-[10px] text-slate-400">精錬魔石 / 星辰結晶</div>
-          <div className="font-extrabold text-purple-300 mt-0.5">
-            {player.stones}個 / {player.equipShards || 0}個
-          </div>
-        </div>
-        <div className="bg-slate-900 border border-slate-800 rounded-lg p-2">
-          <div className="text-[10px] text-slate-400">ギルド勲章 / Gold</div>
-          <div className="font-extrabold text-yellow-300 mt-0.5">
-            {player.guildMedals || 0}個 · {player.gold.toLocaleString()}G
-          </div>
-        </div>
-      </div>
-
-      {/* Preset Switch Stat-Diff Toast Notification */}
-      {presetToast && (
-        <div
-          role="status"
-          data-testid="preset-switch-toast"
-          className="mb-2 px-3 py-2 rounded-lg bg-emerald-950 border border-emerald-400/80 text-xs flex flex-wrap items-center justify-between gap-2 shrink-0 shadow-lg"
-        >
-          <span className="font-bold text-emerald-200">
-            ⚡ プリセット切替完了：{presetToast.presetName}
-          </span>
-          <div className="flex flex-wrap items-center gap-2 font-mono-num text-[11px] font-bold">
-            <span className={presetToast.atkDiff >= 0 ? 'text-emerald-300' : 'text-rose-300'}>
-              ATK {presetToast.atkDiff >= 0 ? `+${presetToast.atkDiff}` : presetToast.atkDiff}
-            </span>
-            <span className={presetToast.critDiff >= 0 ? 'text-emerald-300' : 'text-rose-300'}>
-              会心 {presetToast.critDiff >= 0 ? `+${presetToast.critDiff}%` : `${presetToast.critDiff}%`}
-            </span>
-            <span className={presetToast.hpDiff >= 0 ? 'text-emerald-300' : 'text-rose-300'}>
-              HP {presetToast.hpDiff >= 0 ? `+${presetToast.hpDiff}` : presetToast.hpDiff}
-            </span>
-            <span className={presetToast.mpDiff >= 0 ? 'text-emerald-300' : 'text-rose-300'}>
-              MP {presetToast.mpDiff >= 0 ? `+${presetToast.mpDiff}` : presetToast.mpDiff}
-            </span>
-          </div>
-        </div>
-      )}
-
-      {/* Main Dedicated Views Tabs: Equipment Bag View | All Materials Count View */}
-      <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-900 border border-slate-800 rounded-lg mb-2.5 shrink-0">
+      {/* Top 3 Primary Navigation Tabs */}
+      <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-slate-900 border border-slate-800 mb-3 shrink-0">
         <button
           type="button"
           data-testid="inventory-tab-equipment"
           onClick={() => setActiveTab('equipment')}
-          className={`py-2 px-3 rounded-md text-xs font-extrabold transition cursor-pointer whitespace-nowrap shrink-0 ${
+          className={`min-h-[38px] px-2.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
             activeTab === 'equipment'
-              ? 'bg-emerald-500 text-slate-950'
+              ? 'bg-amber-500 text-slate-950 shadow'
               : 'text-slate-300 hover:bg-slate-800'
           }`}
         >
-          ⚔️ 装備袋・プリセット ({eqSummary.totalOwned}個)
+          ⚔️ 装備中・装備袋 ({bagItems.length})
         </button>
         <button
           type="button"
           data-testid="inventory-tab-materials"
           onClick={() => setActiveTab('materials')}
-          className={`py-2 px-3 rounded-md text-xs font-extrabold transition cursor-pointer whitespace-nowrap shrink-0 ${
+          className={`min-h-[38px] px-2.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
             activeTab === 'materials'
-              ? 'bg-sky-500 text-slate-950'
+              ? 'bg-emerald-500 text-slate-950 shadow'
               : 'text-slate-300 hover:bg-slate-800'
           }`}
         >
-          🧪 錬金熟練度・全素材 ({allMaterialsTotalCount}個)
+          📦 全素材・ドロップ ({materialCategoryCounts.all.toLocaleString()})
+        </button>
+        <button
+          type="button"
+          data-testid="inventory-tab-tools"
+          onClick={() => setActiveTab('tools')}
+          className={`min-h-[38px] px-2.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+            activeTab === 'tools'
+              ? 'bg-sky-500 text-slate-950 shadow'
+              : 'text-slate-300 hover:bg-slate-800'
+          }`}
+        >
+          📖 スキルブック・道具・設定 ({totalSkillBookCount})
         </button>
       </div>
 
-      <div className="overflow-y-auto flex-1 pr-1 space-y-3 tabular-nums">
-        {activeTab === 'equipment' && (
-          <>
-            {/* Integrated Per-Rarity Equipment Statistics UI (Clickable filter badges) */}
-            <div
-              data-testid="inventory-rarity-stats"
-              className="bg-slate-900/95 border border-slate-800 rounded-xl p-2.5"
-            >
-              <div className="flex flex-wrap justify-between items-center gap-1.5 mb-2">
-                <span className="text-[11px] font-bold text-amber-300">
-                  📊 レアリティ別 所持装備数統計（クリックで絞り込み）
-                </span>
-                <div className="flex items-center gap-1.5">
-                  {rarityFilter !== 'all' && (
-                    <button
-                      type="button"
-                      onClick={() => setRarityFilter('all')}
-                      className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 text-[10px] font-bold cursor-pointer"
-                    >
-                      絞り込み解除
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setShowGroupedSummary((v) => !v)}
-                    className={`px-2 py-0.5 rounded text-[10px] font-bold cursor-pointer border ${
-                      showGroupedSummary
-                        ? 'bg-amber-500 text-slate-950 border-amber-400'
-                        : 'bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700'
-                    }`}
-                  >
-                    {showGroupedSummary ? '種類別まとめ表示中' : '装備袋 個別一覧表示中'}
-                  </button>
-                </div>
-              </div>
+      {presetToast && (
+        <div className="mb-2.5 rounded-lg border border-emerald-500/50 bg-emerald-950/50 px-3 py-2 text-xs text-emerald-200 font-mono-num shrink-0">
+          『{presetToast.presetName}』へ切替完了 · ATK{' '}
+          {presetToast.atkDiff >= 0 ? `+${presetToast.atkDiff}` : presetToast.atkDiff} / 会心{' '}
+          {presetToast.critDiff >= 0 ? `+${presetToast.critDiff}` : presetToast.critDiff}% / HP{' '}
+          {presetToast.hpDiff >= 0 ? `+${presetToast.hpDiff}` : presetToast.hpDiff} / MP{' '}
+          {presetToast.mpDiff >= 0 ? `+${presetToast.mpDiff}` : presetToast.mpDiff}
+        </div>
+      )}
 
-              <div className="grid grid-cols-4 sm:grid-cols-6 gap-1.5">
-                {EQUIPMENT_RARITIES.slice()
-                  .reverse()
-                  .map((r) => {
-                    const cnt = eqSummary.rarityCounts[r.id] || 0;
-                    const isSelected = rarityFilter === r.id;
-                    return (
-                      <button
-                        key={r.id}
-                        type="button"
-                        data-testid={`rarity-stat-${r.id}`}
-                        onClick={() =>
-                          setRarityFilter((cur) => (cur === r.id ? 'all' : r.id))
-                        }
-                        className={`px-2 py-1 rounded-lg border text-left cursor-pointer transition flex items-center justify-between gap-1 ${
-                          isSelected
-                            ? 'ring-2 ring-amber-400 bg-slate-800 border-amber-400'
-                            : cnt > 0
-                            ? `${r.badgeClass}`
-                            : 'bg-slate-950 border-slate-800 text-slate-500 hover:border-slate-700'
-                        }`}
-                      >
-                        <span className="text-[10px] font-extrabold truncate">{r.id}</span>
-                        <span className="text-[11px] font-mono-num font-extrabold">{cnt}</span>
-                      </button>
-                    );
-                  })}
+      {/* TAB 1: Equipment & Bag */}
+      {activeTab === 'equipment' && (
+        <div className="overflow-y-auto space-y-3 pr-1 flex-1">
+          {/* Equipped 6-Slot Overview */}
+          <section className="rounded-xl border border-slate-800 bg-slate-900/80 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 mb-2.5 border-b border-slate-800">
+              <div className="text-xs font-bold text-amber-300">
+                装着中の装備（6部位）
+              </div>
+              <div className="text-xs font-mono-num text-emerald-300">
+                合計補正 ATK+{eqBonuses.atkBonus} · 会心+{eqBonuses.critBonus}% · HP+{eqBonuses.maxHpBonus} · MP+{eqBonuses.maxMpBonus}
               </div>
             </div>
 
-            {/* Slot Filter & Sort Controls */}
-            <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1">
-                <span className="text-[10px] text-slate-400 font-bold mr-1">部位:</span>
-                {(
-                  [
-                    { id: 'all' as const, label: 'すべて' },
-                    { id: 'weapon' as const, label: '⚔️ 武器' },
-                    { id: 'head' as const, label: '🪖 頭' },
-                    { id: 'chest' as const, label: '🛡️ 胸' },
-                    { id: 'legs' as const, label: '👖 レギンス' },
-                    { id: 'boots' as const, label: '🥾 靴' },
-                    { id: 'accessory' as const, label: '💍 装飾品' },
-                  ]
-                ).map((s) => (
-                  <button
-                    key={s.id}
-                    type="button"
-                    data-testid={`slot-filter-${s.id}`}
-                    onClick={() => setSlotFilter(s.id)}
-                    className={`px-2 py-1 rounded text-[10px] font-bold cursor-pointer border transition ${
-                      slotFilter === s.id
-                        ? 'bg-emerald-500 text-slate-950 border-emerald-400'
-                        : 'bg-slate-950 text-slate-300 border-slate-800 hover:bg-slate-800'
-                    }`}
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {ALL_EQUIPMENT_SLOTS.map((slot) => {
+                const eq = getEquippedItemForSlot(player, slot);
+                const rInfo = getEquipmentRarityInfo(eq?.rarity);
+                const enhLv = getGearEnhanceLv(player, slot);
+                const itemName = slot === 'weapon' ? player.weaponName : eq?.baseName || '未装備';
+                const locked = eq ? isEquipmentLocked(player, eq.id) : false;
+                return (
+                  <div
+                    key={slot}
+                    className={`rounded-lg border px-2.5 py-2 bg-slate-950/90 ${getEquipmentRarityBorderClass(eq?.rarity)}`}
                   >
-                    {s.label}
-                  </button>
-                ))}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-1">
-                <span className="text-[10px] text-slate-400 font-bold mr-1">並び替え:</span>
-                {(
-                  [
-                    { id: 'rarity_desc' as const, label: 'レア高い順' },
-                    { id: 'rarity_asc' as const, label: 'レア低い順' },
-                    { id: 'slot' as const, label: '部位順' },
-                    { id: 'atk_desc' as const, label: 'ATK順' },
-                  ]
-                ).map((s) => (
-                  <button
-                    key={s.id}
-                    type="button"
-                    data-testid={`sort-mode-${s.id}`}
-                    onClick={() => setSortMode(s.id)}
-                    className={`px-2 py-1 rounded text-[10px] font-bold cursor-pointer border transition ${
-                      sortMode === s.id
-                        ? 'bg-sky-500 text-slate-950 border-sky-400'
-                        : 'bg-slate-950 text-slate-300 border-slate-800 hover:bg-slate-800'
-                    }`}
-                  >
-                    {s.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Currently Equipped 6 Slots Summary */}
-            <div className="p-2.5 rounded-xl bg-slate-900 border border-sky-500/40">
-              <div className="text-[11px] font-bold text-sky-300 mb-1.5">
-                現在装備中の武具 (6部位：武器・頭・胸・レギンス・靴・装飾品)
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 text-xs">
-                {ALL_EQUIPMENT_SLOTS.map((slot) => {
-                  const eq = getEquippedItemForSlot(player, slot);
-                  const rInfo = getEquipmentRarityInfo(
-                    slot === 'weapon' ? player.weaponRarity || eq?.rarity : eq?.rarity
-                  );
-                  const lv = slot === 'weapon' ? player.weaponLv : eq?.enhanceLv || 0;
-                  const name = slot === 'weapon' ? player.weaponName : eq?.baseName || 'なし';
-                  const eb = eq?.extraBonus;
-                  const hasExtra = Boolean(eb && (eb.atk > 0 || eb.crit > 0 || eb.hp > 0 || eb.mp > 0));
-                  return (
-                    <div
-                      key={slot}
-                      className="bg-slate-950/90 border border-slate-800 px-2.5 py-1.5 rounded-lg min-w-0"
-                    >
-                      <div className="truncate">
-                        <span className="text-slate-400 mr-1">{slotIcon(slot)}{slotLabel(slot)}</span>
-                        <span className={rInfo.textClass}>[{rInfo.id}]</span>{' '}
-                        <span className="text-slate-100">{name}</span> +{lv}
-                      </div>
-                      {eq && (
-                        <div className="text-[9px] font-mono-num text-slate-400 truncate mt-0.5">
-                          ATK+{eq.atkBonus} 会心+{eq.critBonus}% HP+{eq.maxHpBonus} MP+{eq.maxMpBonus}
-                        </div>
-                      )}
-                      <div className="text-[9px] font-mono-num truncate mt-0.5">
-                        {hasExtra ? (
-                          <span className={eb?.isRareStarterBonus ? 'text-amber-300 font-bold' : 'text-emerald-300 font-semibold'}>
-                            {eb?.isRareStarterBonus ? '✨初期希少補正' : '✨追加補正'} A+{eb!.atk} 会+{eb!.crit}% H+{eb!.hp} M+{eb!.mp}
-                          </span>
-                        ) : (
-                          <span className="text-slate-500">追加補正なし</span>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Equipment Presets (Max 3 Slots) */}
-            <div
-              data-testid="equipment-presets-panel"
-              className="p-3 rounded-xl bg-slate-900 border border-indigo-500/40 space-y-2"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-bold text-indigo-300">
-                  🎛️ 装備プリセット（6部位一括切替 最大3構成）
-                </span>
-                <span className="text-[10px] text-slate-400">
-                  切替時にステータス増減を表示します
-                </span>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                {([1, 2, 3] as const).map((slotIdx) => {
-                  const preset = presets[slotIdx - 1];
-                  return (
-                    <div
-                      key={slotIdx}
-                      className="p-2 rounded-lg bg-slate-950 border border-slate-800 flex flex-col justify-between gap-2"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center justify-between gap-1 text-[11px] font-bold text-white">
-                          <span>構成 {slotIdx}</span>
-                          {preset && (
-                            <span className="text-[10px] text-slate-400 font-normal">
-                              {preset.savedAt}
-                            </span>
-                          )}
-                        </div>
-                        {preset ? (
-                          <div className="text-[10px] text-slate-300 mt-1 space-y-0.5 truncate">
-                            <div className="truncate">
-                              ⚔️ [{preset.weaponItem.rarity}] {preset.weaponItem.baseName} +{preset.weaponItem.enhanceLv || 0}
-                            </div>
-                            <div className="truncate">
-                              🪖 [{preset.headItem?.rarity || 'F'}] · 🛡️ [{(preset.chestItem || preset.armorItem)?.rarity || 'F'}] · 👖 [{preset.legsItem?.rarity || 'F'}] · 🥾 [{preset.bootsItem?.rarity || 'F'}] · 💍 [{preset.accessoryItem?.rarity || 'F'}]
-                            </div>
-                          </div>
-                        ) : (
-                          <div className="text-[10px] text-slate-500 mt-1">未登録</div>
-                        )}
-                      </div>
-                      <div className="flex gap-1.5">
-                        <button
-                          type="button"
-                          data-testid={`preset-save-${slotIdx}`}
-                          onClick={() => onSaveEquipmentPreset(slotIdx)}
-                          className="flex-1 py-1 px-2 rounded bg-slate-800 hover:bg-slate-700 text-amber-300 text-[10px] font-bold cursor-pointer whitespace-nowrap"
-                        >
-                          登録
-                        </button>
-                        <button
-                          type="button"
-                          data-testid={`preset-apply-${slotIdx}`}
-                          disabled={!preset}
-                          onClick={() => {
-                            const diff = onApplyEquipmentPreset(slotIdx);
-                            if (diff) setPresetToast(diff);
-                          }}
-                          className="flex-1 py-1 px-2 rounded bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-[10px] font-bold cursor-pointer whitespace-nowrap"
-                        >
-                          呼び出し
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Auto-Sell Configuration Panel */}
-            <div
-              data-testid="auto-sell-panel"
-              className="p-3 rounded-xl bg-slate-900 border border-amber-500/40 space-y-2"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-xs font-bold text-amber-300">
-                  💰 自動売却システム（低ランク装備・遺品）
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    data-testid="auto-sell-toggle"
-                    onClick={() =>
-                      onUpdateAutoSellSettings({ ...autoSell, enabled: !autoSell.enabled })
-                    }
-                    className={`px-2.5 py-1 rounded text-[10px] font-extrabold cursor-pointer border whitespace-nowrap ${
-                      autoSell.enabled
-                        ? 'bg-emerald-500 text-slate-950 border-emerald-400'
-                        : 'bg-slate-800 text-slate-300 border-slate-700'
-                    }`}
-                  >
-                    {autoSell.enabled ? '自動売却: ON' : '自動売却: OFF'}
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="auto-sell-execute-now"
-                    onClick={onExecuteAutoSell}
-                    className="px-2.5 py-1 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 text-[10px] font-extrabold cursor-pointer whitespace-nowrap"
-                  >
-                    今すぐ一括売却
-                  </button>
-                </div>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
-                <div className="flex items-center justify-between gap-2 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5">
-                  <label className="flex items-center gap-1.5 text-slate-200 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={autoSell.sellEquipment}
-                      onChange={(e) =>
-                        onUpdateAutoSellSettings({ ...autoSell, sellEquipment: e.target.checked })
-                      }
-                    />
-                    <span>低ランク装備を売却</span>
-                  </label>
-                  <select
-                    aria-label="自動売却装備ランク上限"
-                    value={autoSell.maxRarity}
-                    onChange={(e) =>
-                      onUpdateAutoSellSettings({
-                        ...autoSell,
-                        maxRarity: e.target.value as EquipmentRarityId,
-                      })
-                    }
-                    className="bg-slate-900 border border-slate-700 rounded px-2 py-0.5 text-amber-300 text-[10px] font-bold"
-                  >
-                    {EQUIPMENT_RARITIES.slice(0, 8).map((r) => (
-                      <option key={r.id} value={r.id}>
-                        {r.id}ランク以下
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="flex items-center justify-between gap-2 bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5">
-                  <label className="flex items-center gap-1.5 text-slate-200 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={autoSell.sellMonsterDrops}
-                      onChange={(e) =>
-                        onUpdateAutoSellSettings({
-                          ...autoSell,
-                          sellMonsterDrops: e.target.checked,
-                        })
-                      }
-                    />
-                    <span>モンスター遺品を売却</span>
-                  </label>
-                  <select
-                    aria-label="自動売却遺品ランク上限"
-                    value={autoSell.maxDropTierIndex}
-                    onChange={(e) =>
-                      onUpdateAutoSellSettings({
-                        ...autoSell,
-                        maxDropTierIndex: Number(e.target.value),
-                      })
-                    }
-                    className="bg-slate-900 border border-slate-700 rounded px-2 py-0.5 text-emerald-300 text-[10px] font-bold"
-                  >
-                    {MONSTER_DROP_ITEMS.slice(0, 5).map((d, idx) => (
-                      <option key={d.id} value={idx}>
-                        ★{idx + 1} ({d.name}まで)
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-            </div>
-
-            {/* Dedicated Equipment Bag List OR Grouped View */}
-            {!showGroupedSummary ? (
-              <div className="bg-slate-900/75 border border-slate-800 rounded-xl p-3 space-y-2">
-                <div className="flex flex-wrap justify-between items-center gap-2">
-                  <span className="text-xs font-bold text-slate-200">
-                    🎒 現在の装備袋内一覧 ({filteredBagItems.length} / {bagItems.length}個表示)
-                    {(player.lockedEquipmentIds || []).length > 0 && (
-                      <span className="ml-2 text-[10px] text-amber-300 font-mono-num">
-                        · 🔒保護中 {(player.lockedEquipmentIds || []).length}件
+                    <div className="flex items-center justify-between gap-1 text-[11px]">
+                      <span className="text-slate-400 font-semibold">
+                        {getEquipmentSlotIcon(slot)} {getEquipmentSlotLabel(slot)}
                       </span>
-                    )}
-                  </span>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {bagItems.length > 0 && (
-                      <button
-                        type="button"
-                        data-testid="equip-best-gear-btn"
-                        onClick={() => {
-                          const diff = onEquipBestGear();
-                          if (diff) setPresetToast(diff);
-                        }}
-                        className="px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[10px] font-extrabold cursor-pointer whitespace-nowrap"
-                      >
-                        ⚡ 最強装備を一括装着
-                      </button>
-                    )}
-                    {bagItems.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={onDismantleAllLow}
-                        className="px-2.5 py-1 rounded bg-purple-700/80 hover:bg-purple-600 text-white text-[10px] font-bold cursor-pointer whitespace-nowrap"
-                      >
-                        💎 未ロックA以下を一括分解
-                      </button>
-                    )}
+                      <div className="flex items-center gap-1">
+                        <span className={`font-extrabold ${rInfo.textClass}`}>{rInfo.id}</span>
+                        {eq && (
+                          <button
+                            type="button"
+                            onClick={() => onToggleLockEquipment(eq.id)}
+                            title={locked ? 'ロック解除' : '誤分解防止ロック'}
+                            className="text-[11px] cursor-pointer opacity-80 hover:opacity-100"
+                          >
+                            {locked ? '🔒' : '🔓'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="text-xs font-bold text-white truncate mt-0.5">
+                      {itemName} <span className="text-amber-300 font-mono-num">+{enhLv}</span>
+                    </div>
+                    <div className="text-[10px] text-slate-400 font-mono-num mt-0.5 truncate">
+                      ATK+{eq?.atkBonus || 0} · HP+{eq?.maxHpBonus || 0} · 会心+{eq?.critBonus || 0}%
+                    </div>
                   </div>
-                </div>
+                );
+              })}
+            </div>
+          </section>
 
-                {filteredBagItems.length === 0 ? (
-                  <div className="p-4 rounded-lg bg-slate-950 border border-slate-800 text-center text-xs text-slate-400">
-                    {bagItems.length === 0
-                      ? '装備袋は空です。モンスター討伐や鍛冶ガチャで装備を獲得できます。'
-                      : '指定した部位・レアリティ条件に一致する装備が装備袋にありません。'}
-                  </div>
-                ) : (
-                  <div className="space-y-1.5">
-                    {filteredBagItems.map((item) => {
-                      const rInfo = getEquipmentRarityInfo(item.rarity);
-                      const locked = isEquipmentLocked(player, item.id);
-                      const diff = computeEquipmentDiffAgainstEquipped(player, item);
-                      const fmtDiff = (val: number, suffix = '') =>
-                        val > 0 ? `+${val}${suffix}` : `${val}${suffix}`;
-                      return (
-                        <div
-                          key={item.id}
-                          data-testid={`bag-item-${item.id}`}
-                          className={`p-2.5 rounded-lg border flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 ${
-                            locked
-                              ? 'bg-amber-950/20 border-amber-500/50'
-                              : 'bg-slate-950/90 border-slate-800'
-                          }`}
-                        >
-                          <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                              <span
-                                className={`px-1.5 py-0.5 rounded border text-[10px] font-extrabold ${rInfo.badgeClass}`}
-                              >
-                                {rInfo.label}
-                              </span>
-                              <span className="text-[10px] text-slate-300 font-semibold">
-                                {slotIcon(item.slot)} {slotLabel(item.slot)}
-                              </span>
-                              <span className="font-bold text-white truncate">
-                                {locked ? '🔒 ' : ''}
-                                {item.baseName}
-                              </span>
-                              {diff.powerDiff > 0 && (
-                                <span className="text-[10px] font-extrabold text-emerald-300 font-mono-num">
-                                  ▲ 戦力 +{diff.powerDiff}
-                                </span>
-                              )}
-                            </div>
-                            <div className="text-[10px] text-slate-300 mt-0.5 font-mono-num tabular-nums">
-                              ATK +{item.atkBonus} · 会心 +{item.critBonus}% · HP +{item.maxHpBonus} · MP +{item.maxMpBonus} · {item.obtainedFrom}
-                            </div>
-                            <div className="text-[10px] font-mono-num tabular-nums mt-0.5">
-                              {item.extraBonus &&
-                              (item.extraBonus.atk > 0 ||
-                                item.extraBonus.crit > 0 ||
-                                item.extraBonus.hp > 0 ||
-                                item.extraBonus.mp > 0) ? (
-                                <span
-                                  className={
-                                    item.extraBonus.isRareStarterBonus
-                                      ? 'text-amber-300 font-bold'
-                                      : 'text-emerald-300 font-semibold'
-                                  }
-                                >
-                                  {item.extraBonus.isRareStarterBonus
-                                    ? '✨ 初期希少追加補正: '
-                                    : '✨ 追加補正 (C以上 1〜100): '}
-                                  ATK+{item.extraBonus.atk} / 会心+{item.extraBonus.crit}% / HP+{item.extraBonus.hp} / MP+{item.extraBonus.mp}
-                                </span>
-                              ) : (
-                                <span className="text-slate-500">
-                                  追加補正: なし（E・Dランクは基本ランダム初期値のみ）
-                                </span>
-                              )}
-                            </div>
-                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] font-mono-num tabular-nums mt-0.5">
-                              <span className="text-slate-400">現在装備比:</span>
-                              <span className={diff.atkDiff > 0 ? 'text-emerald-300 font-bold' : diff.atkDiff < 0 ? 'text-rose-400' : 'text-slate-400'}>
-                                ATK {fmtDiff(diff.atkDiff)}
-                              </span>
-                              <span className="text-slate-600">/</span>
-                              <span className={diff.critDiff > 0 ? 'text-emerald-300 font-bold' : diff.critDiff < 0 ? 'text-rose-400' : 'text-slate-400'}>
-                                会心 {fmtDiff(diff.critDiff, '%')}
-                              </span>
-                              <span className="text-slate-600">/</span>
-                              <span className={diff.hpDiff > 0 ? 'text-emerald-300 font-bold' : diff.hpDiff < 0 ? 'text-rose-400' : 'text-slate-400'}>
-                                HP {fmtDiff(diff.hpDiff)}
-                              </span>
-                              <span className="text-slate-600">/</span>
-                              <span className={diff.mpDiff > 0 ? 'text-emerald-300 font-bold' : diff.mpDiff < 0 ? 'text-rose-400' : 'text-slate-400'}>
-                                MP {fmtDiff(diff.mpDiff)}
-                              </span>
-                            </div>
-                          </div>
-                          <div className="flex flex-wrap gap-1 shrink-0">
-                            <button
-                              type="button"
-                              data-testid={`lock-item-${item.id}`}
-                              onClick={() => onToggleLockEquipment(item.id)}
-                              title={locked ? 'ロック解除（売却・分解を許可）' : 'お気に入りロック（誤売却・分解から保護）'}
-                              className={`px-2 py-1 rounded text-[10px] font-bold cursor-pointer border transition ${
-                                locked
-                                  ? 'bg-amber-500 text-slate-950 border-amber-300'
-                                  : 'bg-slate-900 hover:bg-slate-800 text-slate-300 border-slate-700'
-                              }`}
-                            >
-                              {locked ? '🔒 保護中' : '🔓 ロック'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onEquipBagItem(item)}
-                              className="px-2.5 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white text-[10px] font-bold cursor-pointer"
-                            >
-                              装着
-                            </button>
-                            <button
-                              type="button"
-                              disabled={locked}
-                              onClick={() => onDismantleItem(item)}
-                              className="px-2 py-1 rounded bg-purple-700 hover:bg-purple-600 disabled:opacity-35 disabled:cursor-not-allowed text-white text-[10px] font-bold cursor-pointer"
-                            >
-                              分解
-                            </button>
-                            <button
-                              type="button"
-                              disabled={locked}
-                              onClick={() => onSellBagItem(item)}
-                              className="px-2 py-1 rounded bg-amber-600 hover:bg-amber-500 disabled:opacity-35 disabled:cursor-not-allowed text-slate-950 text-[10px] font-bold cursor-pointer"
-                            >
-                              売却 (+{item.sellValue.toLocaleString()}G)
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
+          {/* Bag Toolbar */}
+          <section className="rounded-xl border border-slate-800 bg-slate-900/70 p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-bold text-white">
+                装備袋一覧 ({filteredBagItems.length} / {bagItems.length}件)
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={onEquipBestGear}
+                  className="min-h-[32px] px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold cursor-pointer"
+                >
+                  ⚡ 最強装備を一括装着
+                </button>
+                <button
+                  type="button"
+                  onClick={onDismantleAllLow}
+                  disabled={bagItems.length === 0}
+                  className="min-h-[32px] px-2.5 py-1 rounded-lg bg-cyan-700 hover:bg-cyan-600 disabled:opacity-40 text-white text-[11px] font-bold cursor-pointer"
+                >
+                  💎 低ランク一括分解
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="search"
+                value={equipSearch}
+                onChange={(e) => setEquipSearch(e.target.value)}
+                placeholder="装備名・レア度で検索..."
+                className="flex-1 min-w-[160px] rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
+              />
+              <select
+                value={slotFilter}
+                onChange={(e) => setSlotFilter(e.target.value as EquipSlotFilter)}
+                aria-label="部位で絞り込み"
+                className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200"
+              >
+                <option value="all">全部位</option>
+                {ALL_EQUIPMENT_SLOTS.map((s) => (
+                  <option key={s} value={s}>
+                    {getEquipmentSlotLabel(s)}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={equipSort}
+                onChange={(e) => setEquipSort(e.target.value as EquipSortBy)}
+                aria-label="並び替え"
+                className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200"
+              >
+                <option value="rarity_desc">レア度高い順</option>
+                <option value="atk_desc">ATK高い順</option>
+                <option value="hp_desc">HP高い順</option>
+              </select>
+            </div>
+
+            {filteredBagItems.length === 0 ? (
+              <div className="py-8 text-center text-xs text-slate-400">
+                該当する装備はありません。モンスター討伐・クラフト・装備ガチャで入手できます。
               </div>
             ) : (
-              <div className="space-y-2">
-                {filteredGroups.map((g) => {
-                  const rInfo = getEquipmentRarityInfo(g.rarity);
-                  const firstBag = g.bagItems[0];
+              <div className="divide-y divide-slate-800/90 rounded-lg border border-slate-800 bg-slate-950/90 overflow-hidden">
+                {filteredBagItems.map((item) => {
+                  const rInfo = getEquipmentRarityInfo(item.rarity);
+                  const locked = isEquipmentLocked(player, item.id);
                   return (
                     <div
-                      key={g.key}
-                      className="p-3 rounded-xl border bg-slate-900/95 border-slate-700/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                      key={item.id}
+                      className={`flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 px-3 py-2.5 border-l-4 ${getEquipmentRarityFrameClass(item.rarity)}`}
                     >
                       <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span
-                            className={`px-1.5 py-0.5 rounded border text-[10px] font-extrabold ${rInfo.badgeClass}`}
-                          >
-                            {rInfo.label}
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className={`text-xs font-extrabold ${rInfo.textClass}`}>
+                            [{rInfo.label}]
                           </span>
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-950/70 border border-slate-700 text-slate-200">
-                            {slotIcon(g.slot)} {slotLabel(g.slot)}
+                          <span className="text-xs font-bold text-white truncate">
+                            {getEquipmentSlotIcon(item.slot)} {item.baseName}
+                            {(item.enhanceLv || 0) > 0 ? ` +${item.enhanceLv}` : ''}
                           </span>
-                          <span className="font-bold text-xs sm:text-sm text-white truncate">
-                            {g.baseName}
+                          <span className="text-[11px] text-slate-400">
+                            {getEquipmentSlotLabel(item.slot)}
                           </span>
                         </div>
-                        <div className="text-[11px] text-slate-300 mt-1">
-                          ATK +{g.atkBonus} · 会心 +{g.critBonus}% · HP +{g.maxHpBonus} · MP +{g.maxMpBonus}
-                        </div>
-                      </div>
-                      <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
-                        <div className="text-right">
-                          <div className="px-2.5 py-1 rounded-lg bg-slate-950/85 border border-emerald-400/50 text-emerald-300 font-extrabold text-xs">
-                            所持 {g.totalCount}個
-                          </div>
-                          <div className="text-[10px] text-slate-400 mt-0.5">
-                            {g.equippedCount > 0 ? `装備中 ${g.equippedCount}` : ''}
-                            {g.equippedCount > 0 && g.bagCount > 0 ? ' · ' : ''}
-                            {g.bagCount > 0 ? `装備袋 ${g.bagCount}` : ''}
-                          </div>
-                        </div>
-                        {firstBag && (
-                          <div className="flex flex-col gap-1">
-                            <button
-                              type="button"
-                              onClick={() => onEquipBagItem(firstBag)}
-                              className="px-2.5 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white text-[10px] font-bold cursor-pointer"
-                            >
-                              装着
-                            </button>
-                            <div className="flex gap-1">
-                              <button
-                                type="button"
-                                onClick={() => onDismantleItem(firstBag)}
-                                className="px-2 py-0.5 rounded bg-purple-700 hover:bg-purple-600 text-white text-[10px] font-bold cursor-pointer"
-                              >
-                                分解
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => onSellBagItem(firstBag)}
-                                className="px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-500 text-slate-950 text-[10px] font-bold cursor-pointer"
-                              >
-                                売却
-                              </button>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </>
-        )}
-
-        {/* Dedicated All-Materials Count View */}
-        {activeTab === 'materials' && (
-          <div data-testid="inventory-all-materials-view" className="space-y-3">
-            {/* Alchemy Proficiency & Recipe Unlock Panel */}
-            <div
-              data-testid="alchemy-proficiency-panel"
-              className="p-3 rounded-xl bg-slate-900 border border-emerald-500/50 space-y-2.5"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <div className="text-xs font-bold text-emerald-300">
-                    ⚗️ 錬金術熟練度（ワールド採取 ＆ 調理・調合で上昇）
-                  </div>
-                  <div className="text-[10px] text-slate-400">
-                    採取や調合で熟練度EXPを獲得し、上位の秘薬・極上料理レシピを開放します
-                  </div>
-                </div>
-                <span className="text-xs font-extrabold text-amber-300 font-mono-num">
-                  Alchemy Lv.{alchemy.level} {alchemy.isMax ? '(MAX)' : `· ${alchemy.exp} / ${alchemy.nextExp} EXP`}
-                </span>
-              </div>
-              <div className="w-full h-2.5 rounded-full bg-slate-950 border border-slate-800 overflow-hidden">
-                <div
-                  className="h-full bg-gradient-to-r from-emerald-500 to-teal-300 transition-all duration-300"
-                  style={{ width: `${alchemy.progressPercent}%` }}
-                />
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                {RECIPES.map((rec) => {
-                  const reqLv = rec.unlockAlchemyLv || 1;
-                  const unlocked = alchemy.level >= reqLv;
-                  return (
-                    <div
-                      key={rec.id}
-                      className={`p-2 rounded-lg border text-[11px] flex items-center justify-between gap-2 ${
-                        unlocked
-                          ? 'bg-slate-950 border-emerald-500/40 text-slate-100'
-                          : 'bg-slate-950/60 border-slate-800 text-slate-500'
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <div className="font-bold truncate">
-                          {unlocked ? '🔓' : '🔒'} {rec.name}
-                        </div>
-                        <div className="text-[10px] text-slate-400 truncate">
-                          {rec.requiredMaterial} ×{rec.requiredCount} · {rec.effectText}
-                        </div>
-                      </div>
-                      <span
-                        className={`text-[10px] font-bold shrink-0 ${
-                          unlocked ? 'text-emerald-300' : 'text-amber-400'
-                        }`}
-                      >
-                        {unlocked ? '開放済み' : `要Lv.${reqLv}`}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Sub-filter controls for All Materials */}
-            <div className="flex flex-wrap items-center gap-1.5 bg-slate-900 border border-slate-800 rounded-xl p-2">
-              <span className="text-[10px] text-slate-400 font-bold mr-1">分類:</span>
-              {(
-                [
-                  { id: 'all' as const, label: `すべて (${allMaterialsTotalCount}個)` },
-                  { id: 'drops' as const, label: `🐉 モンスタードロップ (${monsterDropsOwnedTotal}個)` },
-                  { id: 'gather' as const, label: `🌿 採取・魔石・結晶 (${gatheringOwnedTotal + player.stones + (player.equipShards || 0)}個)` },
-                  { id: 'consumables' as const, label: `🧪 消耗品・釣果 (${combatItemsOwnedTotal + fishOwnedTotal}個)` },
-                ]
-              ).map((mf) => (
-                <button
-                  key={mf.id}
-                  type="button"
-                  onClick={() => setMaterialFilter(mf.id)}
-                  className={`px-2.5 py-1 rounded text-[10px] font-bold cursor-pointer border transition ${
-                    materialFilter === mf.id
-                      ? 'bg-sky-500 text-slate-950 border-sky-400'
-                      : 'bg-slate-950 text-slate-300 border-slate-800 hover:bg-slate-800'
-                  }`}
-                >
-                  {mf.label}
-                </button>
-              ))}
-            </div>
-
-            {/* Special Resources / Currencies */}
-            {(materialFilter === 'all' || materialFilter === 'gather') && (
-              <div className="grid grid-cols-3 gap-2">
-                <div className="p-2.5 rounded-lg bg-slate-900 border border-purple-500/40">
-                  <div className="text-[10px] text-slate-400">💎 精錬魔石</div>
-                  <div className="text-sm font-extrabold text-purple-300 mt-0.5">
-                    {player.stones} 個
-                  </div>
-                </div>
-                <div className="p-2.5 rounded-lg bg-slate-900 border border-sky-500/40">
-                  <div className="text-[10px] text-slate-400">✨ 星辰の装備結晶</div>
-                  <div className="text-sm font-extrabold text-sky-300 mt-0.5">
-                    {player.equipShards || 0} 個
-                  </div>
-                </div>
-                <div className="p-2.5 rounded-lg bg-slate-900 border border-amber-500/40">
-                  <div className="text-[10px] text-slate-400">🏅 ギルド勲章</div>
-                  <div className="text-sm font-extrabold text-amber-300 mt-0.5">
-                    {player.guildMedals || 0} 個
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* Monster Drops Count List */}
-            {(materialFilter === 'all' || materialFilter === 'drops') && (
-              <div className="space-y-2">
-                <div className="text-xs font-bold text-emerald-300">
-                  🐉 モンスタードロップ素材 (全{MONSTER_DROP_ITEMS.length}種 / 計{monsterDropsOwnedTotal}個)
-                </div>
-                {MONSTER_DROP_ITEMS.map((d) => {
-                  const owned = materials[d.name] || 0;
-                  const lifetimeCount = journal.items[d.id]?.totalCollected || 0;
-                  return (
-                    <div
-                      key={d.id}
-                      data-testid={`drop-item-${d.id}`}
-                      className={`p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
-                        owned > 0
-                          ? 'bg-slate-900 border-emerald-500/50'
-                          : 'bg-slate-950 border-slate-800 opacity-85'
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">
-                            {d.rarityLabel}
-                          </span>
-                          <span className="font-bold text-xs sm:text-sm text-white">{d.name}</span>
-                        </div>
-                        <div className="text-[11px] text-slate-300 mt-0.5">{d.desc}</div>
-                        <div className="text-[10px] text-amber-300 mt-0.5">
-                          ドロップ元: {d.sourceMonster} · 売価 {d.unitPrice.toLocaleString()} G/個
+                        <div className="text-[11px] text-slate-300 font-mono-num mt-0.5">
+                          ATK+{item.atkBonus} · 会心+{item.critBonus}% · HP+{item.maxHpBonus} · MP+{item.maxMpBonus}
                         </div>
                       </div>
 
-                      <div className="flex items-center justify-between sm:justify-end gap-2.5 shrink-0">
-                        <div className="text-right">
-                          <div
-                            className={`px-2.5 py-1 rounded-lg border font-extrabold text-xs ${
-                              owned > 0
-                                ? 'bg-emerald-950/80 border-emerald-400/60 text-emerald-200'
-                                : 'bg-slate-900 border-slate-700 text-slate-400'
-                            }`}
-                          >
-                            所持 {owned}個
-                          </div>
-                          <div className="text-[10px] text-slate-400 mt-0.5">
-                            累計: {lifetimeCount}個
-                          </div>
-                        </div>
-                        <div className="flex flex-col gap-1">
-                          <button
-                            type="button"
-                            disabled={owned <= 0}
-                            onClick={() =>
-                              onBuybackItem(
-                                {
-                                  name: d.name,
-                                  category: 'material',
-                                  unitPrice: d.unitPrice,
-                                  desc: d.desc,
-                                },
-                                false
-                              )
-                            }
-                            className="px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-500 disabled:opacity-40 text-slate-950 text-[10px] font-bold cursor-pointer"
-                          >
-                            1個売却
-                          </button>
-                          <button
-                            type="button"
-                            disabled={owned <= 0}
-                            onClick={() =>
-                              onBuybackItem(
-                                {
-                                  name: d.name,
-                                  category: 'material',
-                                  unitPrice: d.unitPrice,
-                                  desc: d.desc,
-                                },
-                                true
-                              )
-                            }
-                            className="px-2.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-amber-300 text-[10px] font-bold cursor-pointer"
-                          >
-                            全て売る
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {/* Field Gathering & Extra Materials */}
-            {(materialFilter === 'all' || materialFilter === 'gather') && (
-              <div className="space-y-2">
-                <div className="text-xs font-bold text-emerald-300">
-                  🌿 フィールド採取・食材素材 (計{gatheringOwnedTotal + extraMaterialsTotal}個)
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {GATHERING_DEFINITIONS.map((g) => {
-                    const qty = materials[g.name] || 0;
-                    return (
-                      <div
-                        key={g.name}
-                        className="p-2.5 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-between gap-2"
-                      >
-                        <div className="min-w-0">
-                          <div className="text-xs font-bold text-white truncate">
-                            {g.icon} {g.name}
-                          </div>
-                          <div className="text-[10px] text-slate-400 truncate">{g.desc}</div>
-                        </div>
-                        <span className="px-2 py-0.5 rounded bg-emerald-950 border border-emerald-500/40 text-emerald-200 text-xs font-extrabold shrink-0">
-                          {qty}個
-                        </span>
-                      </div>
-                    );
-                  })}
-                  {extraMaterialEntries.map(([name, qty]) => (
-                    <div
-                      key={name}
-                      className="p-2.5 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-between gap-2"
-                    >
-                      <div className="text-xs font-bold text-white truncate">📦 {name}</div>
-                      <span className="px-2 py-0.5 rounded bg-emerald-950 border border-emerald-500/40 text-emerald-200 text-xs font-extrabold shrink-0">
-                        {qty}個
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Combat Consumables & Fish */}
-            {(materialFilter === 'all' || materialFilter === 'consumables') && (
-              <>
-                <div className="space-y-1.5">
-                  <div className="text-xs font-bold text-sky-300">
-                    🧪 携帯戦闘アイテム・消耗品 (計{combatItemsOwnedTotal}個)
-                  </div>
-                  {COMBAT_ITEMS.map((c) => {
-                    const qty = player.combatItems?.[c.id] || 0;
-                    return (
-                      <div
-                        key={c.id}
-                        className="p-2.5 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-between gap-2"
-                      >
-                        <div className="min-w-0">
-                          <div className="text-xs font-bold text-white">
-                            {c.icon} {c.name}{' '}
-                            <span className="text-sky-300 font-extrabold">({qty}個)</span>
-                          </div>
-                          <div className="text-[10px] text-slate-400">{c.desc}</div>
-                        </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
-                          disabled={qty <= 0}
-                          onClick={() => onUseCombatItem(c)}
-                          className="px-2.5 py-1 rounded bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-[10px] font-bold cursor-pointer shrink-0"
+                          onClick={() => onToggleLockEquipment(item.id)}
+                          className="min-h-[30px] px-2 rounded bg-slate-800 hover:bg-slate-700 text-xs cursor-pointer"
+                          title={locked ? 'ロック解除' : 'ロック'}
                         >
-                          使用
+                          {locked ? '🔒' : '🔓'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onEquipBagItem(item)}
+                          className="min-h-[30px] px-2.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold cursor-pointer"
+                        >
+                          装着
+                        </button>
+                        <button
+                          type="button"
+                          disabled={locked}
+                          onClick={() => onDismantleItem(item)}
+                          className="min-h-[30px] px-2.5 rounded bg-cyan-700 hover:bg-cyan-600 disabled:opacity-35 text-white text-[11px] font-bold cursor-pointer"
+                        >
+                          分解
+                        </button>
+                        <button
+                          type="button"
+                          disabled={locked}
+                          onClick={() => onSellBagItem(item)}
+                          className="min-h-[30px] px-2.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-35 text-amber-300 text-[11px] font-bold font-mono-num cursor-pointer"
+                        >
+                          +{item.sellValue.toLocaleString()}G
                         </button>
                       </div>
-                    );
-                  })}
-                </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
 
-                <div className="space-y-1.5">
-                  <div className="text-xs font-bold text-cyan-300">
-                    🐟 星見の泉 釣果 (計{fishOwnedTotal}匹)
+      {/* TAB 2: Clean Categorized Materials & Drops Table */}
+      {activeTab === 'materials' && (
+        <div className="flex flex-col flex-1 min-h-0 space-y-2.5">
+          {/* Category Filter Strip + Search */}
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            {(
+              [
+                { id: 'all', label: `すべて (${materialCategoryCounts.all})` },
+                { id: 'craft_relic', label: `鍛造遺品 (${materialCategoryCounts.craft_relic})` },
+                { id: 'monster_drop', label: `討伐ドロップ (${materialCategoryCounts.monster_drop})` },
+                { id: 'gathering', label: `採取素材 (${materialCategoryCounts.gathering})` },
+                { id: 'fish', label: `釣り (${materialCategoryCounts.fish})` },
+              ] as const
+            ).map((cat) => (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => setMaterialCategory(cat.id)}
+                className={`min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                  materialCategory === cat.id
+                    ? 'bg-emerald-500 text-slate-950'
+                    : 'bg-slate-900 border border-slate-800 text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                {cat.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <input
+              type="search"
+              value={materialSearch}
+              onChange={(e) => setMaterialSearch(e.target.value)}
+              placeholder="素材名・ドロップ元モンスターで検索..."
+              className="flex-1 min-w-[180px] rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-400"
+            />
+            <label className="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer select-none px-2">
+              <input
+                type="checkbox"
+                checked={ownedOnly}
+                onChange={(e) => setOwnedOnly(e.target.checked)}
+                className="accent-emerald-500"
+              />
+              所持中のみ表示
+            </label>
+          </div>
+
+          {/* Clean Tabular List */}
+          <div className="overflow-y-auto flex-1 rounded-xl border border-slate-800 bg-slate-900/75">
+            <div className="grid grid-cols-12 gap-2 px-3 py-2 border-b border-slate-800 bg-slate-900 text-[11px] font-bold text-slate-400 sticky top-0 z-10">
+              <div className="col-span-5 sm:col-span-5">素材名 / 入手先</div>
+              <div className="col-span-2 text-center hidden sm:block">分類</div>
+              <div className="col-span-2 sm:col-span-1 text-right">所持</div>
+              <div className="col-span-2 text-right">買取単価</div>
+              <div className="col-span-3 sm:col-span-2 text-right">即売却</div>
+            </div>
+
+            {filteredMaterials.length === 0 ? (
+              <div className="py-10 text-center text-xs text-slate-400">
+                該当する素材がありません。「所持中のみ表示」を外すと全カタログを確認できます。
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-800/80">
+                {filteredMaterials.map((row) => (
+                  <div
+                    key={row.id}
+                    className={`grid grid-cols-12 gap-2 items-center px-3 py-2.5 text-xs ${
+                      row.count > 0 ? 'bg-slate-950/60' : 'bg-slate-950/20 opacity-60'
+                    }`}
+                  >
+                    <div className="col-span-5 sm:col-span-5 min-w-0">
+                      <div className="font-bold text-white truncate">
+                        {row.icon} {row.name}
+                      </div>
+                      <div className="text-[10px] text-slate-400 truncate">{row.sourceLabel}</div>
+                    </div>
+
+                    <div className="col-span-2 text-center hidden sm:block text-[11px] text-slate-400">
+                      {row.categoryLabel}
+                    </div>
+
+                    <div className="col-span-2 sm:col-span-1 text-right font-mono-num font-extrabold text-emerald-300">
+                      ×{row.count.toLocaleString()}
+                    </div>
+
+                    <div className="col-span-2 text-right font-mono-num text-amber-300">
+                      {row.unitPrice.toLocaleString()} G
+                    </div>
+
+                    <div className="col-span-3 sm:col-span-2 flex justify-end gap-1">
+                      {row.buybackItem && row.count > 0 ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => onBuybackItem(row.buybackItem!, false)}
+                            className="min-h-[28px] px-2 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px] font-bold cursor-pointer"
+                          >
+                            1個
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onBuybackItem(row.buybackItem!, true)}
+                            className="min-h-[28px] px-2 rounded bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/50 text-amber-200 text-[10px] font-bold cursor-pointer"
+                          >
+                            全部
+                          </button>
+                        </>
+                      ) : (
+                        <span className="text-[10px] text-slate-500">—</span>
+                      )}
+                    </div>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {FISH_SPECIES.map((f) => {
-                      const qty = fishCounts[f.id] || 0;
-                      return (
-                        <div
-                          key={f.id}
-                          className="p-2.5 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-between gap-2"
-                        >
-                          <div className="min-w-0">
-                            <div className="text-xs font-bold text-white truncate">{f.name}</div>
-                            <div className="text-[10px] text-slate-400">{f.rarity}</div>
-                          </div>
-                          <span className="px-2 py-0.5 rounded bg-cyan-950 border border-cyan-500/40 text-cyan-200 text-xs font-extrabold shrink-0">
-                            {qty}匹
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              </>
+                ))}
+              </div>
             )}
           </div>
-        )}
-      </div>
+        </div>
+      )}
+
+      {/* TAB 3: Owned Skill Books, Combat Items, Presets & Auto-Sell */}
+      {activeTab === 'tools' && (
+        <div className="overflow-y-auto space-y-3 pr-1 flex-1">
+          {/* Owned Skill Books */}
+          <section className="rounded-xl border border-indigo-500/40 bg-slate-900/80 p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs font-bold text-indigo-300">
+                📖 所持スキルブック（合計 {totalSkillBookCount} 冊）
+              </div>
+              <span className="text-[11px] text-slate-400">
+                通常1% · BOSS 5% · レイド 7% · ボスラッシュ 0%
+              </span>
+            </div>
+            {ownedSkillBooks.length === 0 ? (
+              <div className="text-xs text-slate-400 py-2">
+                所持中のスキルブックはありません。モンスターやボスを討伐して新しい技を習得しましょう。
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-800 rounded-lg border border-slate-800 bg-slate-950/90">
+                {ownedSkillBooks.map(({ skillId, count, book, unlocked }) => {
+                  if (!book) return null;
+                  const elMeta = SKILL_BOOK_ELEMENT_META[book.element];
+                  return (
+                    <div
+                      key={skillId}
+                      className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-bold text-white">
+                          {elMeta.icon} {book.bookName}{' '}
+                          <span className="font-mono-num text-amber-300">×{count}</span>
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          {book.rarity} · {book.skill.roleClue} · 威力 {book.skill.baseDmg}
+                        </div>
+                      </div>
+                      {onLearnSkillBook && (
+                        <button
+                          type="button"
+                          onClick={() => onLearnSkillBook(skillId)}
+                          className={`min-h-[32px] px-3 rounded-lg text-[11px] font-bold cursor-pointer ${
+                            unlocked
+                              ? 'bg-slate-800 hover:bg-slate-700 text-amber-200'
+                              : 'bg-indigo-500 hover:bg-indigo-400 text-white'
+                          }`}
+                        >
+                          {unlocked ? '研究分解 (+魔石2 / +300G)' : '📖 習得する'}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* Combat Consumable Items */}
+          <section className="rounded-xl border border-slate-800 bg-slate-900/80 p-3 space-y-2">
+            <div className="text-xs font-bold text-sky-300">🧪 戦闘アイテム</div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {COMBAT_ITEMS.map((item) => {
+                const qty = player.combatItems?.[item.id] || 0;
+                return (
+                  <div
+                    key={item.id}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/90 px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-bold text-white truncate">
+                        {item.icon} {item.name}{' '}
+                        <span className="font-mono-num text-emerald-300">×{qty}</span>
+                      </div>
+                      <div className="text-[10px] text-slate-400 truncate">{item.desc}</div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={qty <= 0}
+                      onClick={() => onUseCombatItem(item)}
+                      className="min-h-[30px] px-2.5 rounded bg-sky-600 hover:bg-sky-500 disabled:opacity-35 text-white text-[11px] font-bold cursor-pointer shrink-0"
+                    >
+                      使用
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Equipment Presets */}
+          <section className="rounded-xl border border-slate-800 bg-slate-900/80 p-3 space-y-2">
+            <div className="text-xs font-bold text-amber-300">🧭 装備プリセット（3枠）</div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {([1, 2, 3] as const).map((slotIndex) => {
+                const preset = presets[slotIndex - 1];
+                return (
+                  <div
+                    key={slotIndex}
+                    className="rounded-lg border border-slate-800 bg-slate-950/90 p-2.5 space-y-2 text-xs"
+                  >
+                    <div className="font-bold text-white truncate">
+                      {preset ? preset.name : `プリセット ${slotIndex}（未登録）`}
+                    </div>
+                    <div className="text-[10px] text-slate-400 truncate">
+                      {preset ? `${preset.weaponItem.baseName} 他` : '現在の6部位を保存できます'}
+                    </div>
+                    <div className="flex gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onSaveEquipmentPreset(slotIndex)}
+                        className="flex-1 min-h-[30px] rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-bold cursor-pointer"
+                      >
+                        保存
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!preset}
+                        onClick={() => handleApplyPreset(slotIndex)}
+                        className="flex-1 min-h-[30px] rounded bg-amber-500 hover:bg-amber-400 disabled:opacity-35 text-slate-950 text-[11px] font-bold cursor-pointer"
+                      >
+                        呼出
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Auto-Sell Settings */}
+          <section className="rounded-xl border border-slate-800 bg-slate-900/80 p-3 space-y-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-bold text-slate-200">⚙️ 低ランク自動売却設定</div>
+              <button
+                type="button"
+                onClick={onExecuteAutoSell}
+                className="min-h-[30px] px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-bold cursor-pointer"
+              >
+                今すぐ一括自動売却を実行
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center gap-4">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoSell.enabled}
+                  onChange={(e) =>
+                    onUpdateAutoSellSettings({ ...autoSell, enabled: e.target.checked })
+                  }
+                  className="accent-amber-500"
+                />
+                ドロップ時自動売却を有効化
+              </label>
+              <label className="inline-flex items-center gap-1.5">
+                <span className="text-slate-400">対象上限ランク:</span>
+                <select
+                  value={autoSell.maxRarity}
+                  onChange={(e) =>
+                    onUpdateAutoSellSettings({
+                      ...autoSell,
+                      maxRarity: e.target.value as EquipmentRarityId,
+                    })
+                  }
+                  className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-white"
+                >
+                  {EQUIPMENT_RARITIES.slice(0, 6).map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.id}ランク以下
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          </section>
+        </div>
+      )}
     </div>
   );
 };

@@ -363,3 +363,137 @@ test('Operator notice validation sanitizes input and rejects empty notices', asy
   assert.equal(valid.sanitized?.pinned, true);
 });
 
+test('Daily missions unify all gold rewards to exactly 1000G', async () => {
+  const { getDailyMissionsForDate } = await import('./rules');
+  for (const dateKey of ['2026-01-01', '2026-06-15', '2026-12-09']) {
+    const missions = getDailyMissionsForDate(dateKey);
+    assert.equal(missions.length, 3);
+    for (const m of missions) {
+      assert.equal(m.goldReward, 1000, `Expected 1000G for ${m.id}, got ${m.goldReward}`);
+    }
+  }
+});
+
+test('Skill Books add 50 new varieties, enforce exact drop rates (normal 1%, boss 5%, raid 7%, boss rush 0%), and gate non-starter skills', async () => {
+  const {
+    NEW_SKILL_BOOKS,
+    NEW_SKILL_BOOK_SKILLS,
+    SKILL_BOOK_CATALOG,
+    STARTER_SKILL_IDS,
+    NORMAL_ATTACK_SKILL,
+    createInitialPlayerState,
+    getSkillBookDropChance,
+    rollSkillBookDrop,
+    isSkillUnlocked,
+    changeEquippedSkill,
+    enhancePlayerSkill,
+    addSkillBookToPlayer,
+    learnSkillFromBook,
+  } = await import('./rules');
+
+  // 50 distinct brand-new Skill Book skills
+  assert.equal(NEW_SKILL_BOOKS.length, 50);
+  assert.equal(NEW_SKILL_BOOK_SKILLS.length, 50);
+  assert.equal(new Set(NEW_SKILL_BOOK_SKILLS.map((s) => s.id)).size, 50);
+  assert.equal(SKILL_BOOK_CATALOG.length, 58);
+
+  // Exact drop rates
+  assert.equal(getSkillBookDropChance({ isBoss: false }), 0.01);
+  assert.equal(getSkillBookDropChance({ isBoss: true }), 0.05);
+  assert.equal(getSkillBookDropChance({ isBoss: true, isRaidBoss: true }), 0.07);
+  assert.equal(getSkillBookDropChance({ isBoss: true, isInfiniteBoss: true }), 0);
+
+  // Drop roll boundary checks
+  assert.equal(rollSkillBookDrop({ isBoss: true, isInfiniteBoss: true }, 0.0, 0.1), null);
+  assert.ok(rollSkillBookDrop({ isBoss: false }, 0.005, 0.2));
+  assert.equal(rollSkillBookDrop({ isBoss: false }, 0.015, 0.2), null);
+  assert.ok(rollSkillBookDrop({ isBoss: true }, 0.049, 0.3));
+  assert.equal(rollSkillBookDrop({ isBoss: true }, 0.051, 0.3), null);
+  assert.ok(rollSkillBookDrop({ isBoss: true, isRaidBoss: true }, 0.069, 0.4));
+  assert.equal(rollSkillBookDrop({ isBoss: true, isRaidBoss: true }, 0.071, 0.4), null);
+
+  // Initial player unlocks ONLY the 4 starter skills (+ normal attack)
+  const fresh = createInitialPlayerState();
+  assert.deepEqual(fresh.unlockedSkillIds, [...STARTER_SKILL_IDS]);
+  for (const id of STARTER_SKILL_IDS) {
+    assert.equal(isSkillUnlocked(fresh, id), true);
+  }
+  assert.equal(isSkillUnlocked(fresh, NORMAL_ATTACK_SKILL.id), true);
+
+  const sampleBookSkill = NEW_SKILL_BOOKS[0].skillId;
+  assert.equal(isSkillUnlocked(fresh, sampleBookSkill), false);
+  assert.equal(changeEquippedSkill(fresh, '1', sampleBookSkill).success, false);
+  assert.equal(enhancePlayerSkill(fresh, sampleBookSkill).success, false);
+
+  // Adding & learning the Skill Book unlocks both equipping and enhancing
+  const withBook = addSkillBookToPlayer(fresh, sampleBookSkill, 1);
+  const learned = learnSkillFromBook(withBook, sampleBookSkill);
+  assert.equal(learned.success, true);
+  assert.equal(learned.alreadyUnlocked, false);
+  assert.equal(isSkillUnlocked(learned.updatedPlayer, sampleBookSkill), true);
+  assert.equal(changeEquippedSkill(learned.updatedPlayer, '1', sampleBookSkill).success, true);
+  assert.equal(enhancePlayerSkill(learned.updatedPlayer, sampleBookSkill).success, true);
+});
+
+test('Normal Attack (E) has 0.5s cooldown and material buyback NPC prices stay <= 300G with ~10G common average', async () => {
+  const {
+    NORMAL_ATTACK_SKILL,
+    BUYBACK_CATALOG,
+    MONSTER_DROP_ITEMS,
+    getEffectiveSkillStats,
+    createInitialPlayerState,
+  } = await import('./rules');
+
+  assert.equal(NORMAL_ATTACK_SKILL.cooldownSec, 0.5);
+  assert.equal(getEffectiveSkillStats(createInitialPlayerState(), NORMAL_ATTACK_SKILL).cooldownSec, 0.5);
+
+  // Every single buyback item and monster drop MUST be capped at <= 300G
+  for (const item of BUYBACK_CATALOG) {
+    assert.ok(item.unitPrice > 0 && item.unitPrice <= 300, `${item.name} price ${item.unitPrice} exceeds 300G`);
+  }
+  for (const drop of MONSTER_DROP_ITEMS) {
+    assert.ok(drop.unitPrice > 0 && drop.unitPrice <= 300, `${drop.name} price ${drop.unitPrice} exceeds 300G`);
+  }
+
+  // Common field drops & basic materials average ~10G
+  const commonNames = ['生命の薬草', '青銅の鉱脈', '闇ゴブリンの魔角', 'ミツバチの透明翅', '荒猪の剛牙', '星詠みの魔導布'];
+  const commonPrices = commonNames.map(
+    (name) => BUYBACK_CATALOG.find((b) => b.name === name)?.unitPrice || 0
+  );
+  const avgCommon = commonPrices.reduce((s, p) => s + p, 0) / commonPrices.length;
+  assert.ok(avgCommon >= 8 && avgCommon <= 13, `Expected common avg ~10G, got ${avgCommon}`);
+});
+
+test('Infinite Boss Rush multiplies HP x2 and attack speed x1.25 every 100 floors above 100F', async () => {
+  const { getInfiniteBossFloorConfig } = await import('./rules');
+
+  const f100 = getInfiniteBossFloorConfig(100);
+  const f101 = getInfiniteBossFloorConfig(101);
+  const f200 = getInfiniteBossFloorConfig(200);
+  const f201 = getInfiniteBossFloorConfig(201);
+  const f301 = getInfiniteBossFloorConfig(301);
+
+  assert.equal(f100.centuryTier, 0);
+  assert.equal(f100.centuryHpMultiplier, 1);
+  assert.equal(f100.attackSpeedMultiplier, 1);
+
+  // 101F..200F -> tier 1: HP x2, attack speed x1.25
+  assert.equal(f101.centuryTier, 1);
+  assert.equal(f101.centuryHpMultiplier, 2);
+  assert.equal(f101.attackSpeedMultiplier, 1.25);
+  assert.equal(f101.hpMultiplier, Number(((1 + 100 * 0.35) * 2).toFixed(2)));
+  assert.equal(f200.centuryTier, 1);
+  assert.equal(f200.attackSpeedMultiplier, 1.25);
+
+  // 201F..300F -> tier 2: HP x4, attack speed x1.5625
+  assert.equal(f201.centuryTier, 2);
+  assert.equal(f201.centuryHpMultiplier, 4);
+  assert.equal(f201.attackSpeedMultiplier, 1.5625);
+
+  // 301F -> tier 3: HP x8, attack speed x1.9531
+  assert.equal(f301.centuryTier, 3);
+  assert.equal(f301.centuryHpMultiplier, 8);
+  assert.equal(f301.attackSpeedMultiplier, Number(Math.pow(1.25, 3).toFixed(4)));
+});
+
+

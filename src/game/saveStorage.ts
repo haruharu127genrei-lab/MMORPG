@@ -5,6 +5,7 @@ import {
   EquipmentRarityId,
   INITIAL_PLAYER_STATE,
   PlayerState,
+  STARTER_SKILL_IDS,
   createInitialPlayerState,
   normalizeEquipmentSlot,
   normalizePlayerEquipmentState,
@@ -454,6 +455,10 @@ export function sanitizePlayerState(raw: unknown): PlayerState {
           .filter((item) => item.id.length > 0)
       : [],
     lockedEquipmentIds: sanitizeStringArray(src.lockedEquipmentIds, 300),
+    unlockedSkillIds: Array.from(
+      new Set([...STARTER_SKILL_IDS, ...sanitizeStringArray(src.unlockedSkillIds, 120)])
+    ),
+    skillBooks: sanitizeNumberRecord(src.skillBooks, 120),
     discoveredLandmarkIds: sanitizeStringArray(src.discoveredLandmarkIds, 100),
     unlockedTitles: sanitizeStringArray(src.unlockedTitles, 120),
     defeatedCalamityBossIds: sanitizeNumberRecord(src.defeatedCalamityBossIds, 100),

@@ -23,6 +23,9 @@ import {
   getEffectiveSkillStats,
   changeEquippedSkill,
   enhancePlayerSkill,
+  addSkillBookToPlayer,
+  learnSkillFromBook,
+  rollSkillBookDrop,
   MOUNTS,
   SPIRIT_PETS,
   SkillDefinition,
@@ -2823,16 +2826,20 @@ export default function App() {
       }
 
       const effStats = getEffectiveSkillStats(p, skill);
+      const isNormalAttack = skill.id === NORMAL_ATTACK_SKILL.id;
+      const cooldownKey = isNormalAttack ? 'normal' : skill.key;
 
-      // Enforce skill cooldown (Normal attack 'ATK' has cooldownSec === 0)
+      // Enforce skill cooldown (Normal attack 'E' has dedicated 0.5s cooldown key 'normal')
       if (effStats.cooldownSec > 0) {
-        const rem = skillCooldownsRef.current[skill.key] || 0;
+        const rem = skillCooldownsRef.current[cooldownKey] || 0;
         if (rem > 0) {
-          addChat(
-            'system',
-            'Cooldown',
-            `【${skill.fullName}】はクールタイム中です (残り ${rem.toFixed(1)} 秒) — 通常攻撃はクールタイムなしで連打可能！`
-          );
+          if (!isNormalAttack) {
+            addChat(
+              'system',
+              'Cooldown',
+              `【${skill.fullName}】はクールタイム中です (残り ${rem.toFixed(1)} 秒)`
+            );
+          }
           return;
         }
       }
@@ -2848,7 +2855,7 @@ export default function App() {
       }
 
       if (effStats.cooldownSec > 0) {
-        setSkillCooldowns((prev) => ({ ...prev, [skill.key]: effStats.cooldownSec }));
+        setSkillCooldowns((prev) => ({ ...prev, [cooldownKey]: effStats.cooldownSec }));
       }
 
       const nextCombo = comboCountRef.current + 1;
@@ -3362,6 +3369,27 @@ export default function App() {
         );
       }
 
+      // Skill Book Drop Roll: Normal 1%, Boss 5%, Raid Boss 7%, Infinite Boss Rush 0% (never drops)
+      const isInInfiniteBossRush = Boolean(infiniteFloor && infiniteFloor >= 1);
+      const isBossForSkillBook = Boolean(
+        isBoss || isRaidBoss || isSantaBoss || isNamahageBoss || calamityBossDef || isMiniBoss
+      );
+      const droppedSkillBook = rollSkillBookDrop({
+        isInfiniteBoss: isInInfiniteBossRush,
+        isRaidBoss,
+        isBoss: isBossForSkillBook,
+      });
+      if (droppedSkillBook) {
+        soundFX.playVictory();
+        addChat(
+          'system',
+          'SkillBook',
+          `📖 スキルブック獲得！『${droppedSkillBook.bookName}』(${droppedSkillBook.rarity}) をドロップしました！MENUのスキル画面から習得できます！`
+        );
+        setActiveComboBanner(`📖 スキルブック入手！ ${droppedSkillBook.bookName}`);
+        setTimeout(() => setActiveComboBanner(null), 3500);
+      }
+
       setPlayer((p) => {
         const nextFloor = isInfiniteBoss ? infiniteFloor! + 1 : p.infiniteFloor || 1;
         const nextHighest = isInfiniteBoss
@@ -3429,6 +3457,9 @@ export default function App() {
         };
         if (rolledMapDrop) {
           withRewards = addTreasureMap(withRewards, rolledMapDrop, 1);
+        }
+        if (droppedSkillBook) {
+          withRewards = addSkillBookToPlayer(withRewards, droppedSkillBook.skillId, 1);
         }
         const withExp = awardPlayerExp(withRewards, gainExp).updatedPlayer;
         return grantRoyalPassXp(withExp, gainRoyalPassXp).updatedPlayer;
@@ -4806,6 +4837,21 @@ export default function App() {
       setPlayer(res.updatedPlayer);
       soundFX.playEnhance(true);
       addChat('system', 'SkillEnhance', res.message);
+    },
+    [addChat]
+  );
+
+  // Learn new skill from an owned Skill Book (or research-salvage duplicate)
+  const handleLearnSkillBook = useCallback(
+    (skillId: string) => {
+      const res = learnSkillFromBook(playerRef.current, skillId);
+      if (!res.success) {
+        addChat('system', 'SkillBook', res.message);
+        return;
+      }
+      setPlayer(res.updatedPlayer);
+      soundFX.playVictory();
+      addChat('system', 'SkillBook', res.message);
     },
     [addChat]
   );
@@ -7374,25 +7420,33 @@ export default function App() {
     {
       id: 'inventory',
       category: 'adventure',
-      title: '所持装備・ドロップ品一覧 (持ち物)',
-      subtitle: '獲得した装備の種類別所持数・モンスタードロップ・素材数を一括確認',
-      badge: '所持数確認',
+      title: 'インベントリ・装備袋＆全素材一覧',
+      subtitle: '装備中6部位・装備袋・分類別の全素材カウント・所持スキルブックを一括確認',
+      badge: '整理＆所持数',
       accent: 'border-emerald-400/70 bg-emerald-950/60 text-emerald-200',
     },
     {
       id: 'blacksmith',
       category: 'adventure',
       title: '古代の鍛冶炉 (装備クラフト＆精錬)',
-      subtitle: '素材鍛造クラフト・+100段階強化・+100進化・刻印・ガチャ',
-      badge: '強化+100＆進化',
+      subtitle: '装備クラフト・エンチャント刻印・分解交換・+100精錬＆進化',
+      badge: '鍛造＆精錬',
       accent: 'border-amber-500/60 bg-amber-950/50 text-amber-200',
+    },
+    {
+      id: 'gacha',
+      category: 'adventure',
+      title: '装備・剣ガチャ (11段階レアリティ鑑定)',
+      subtitle: '通常装備・剣ガチャ / 神話覚醒ガチャ（A以上確定）＆排出確率表',
+      badge: '装備・剣ガチャ',
+      accent: 'border-fuchsia-400/75 bg-fuchsia-950/55 text-fuchsia-200',
     },
     {
       id: 'skills',
       category: 'adventure',
-      title: 'スキルチェンジ・スキル強化',
-      subtitle: '全12種のスキル自由入替(1〜4枠) & G/魔石で威力・CT強化',
-      badge: 'カスタム',
+      title: 'スキルチェンジ・強化・スキルブック',
+      subtitle: '初期4種＋スキルブック50種追加！スキル習得・4枠入替・強化',
+      badge: 'スキルブック',
       accent: 'border-cyan-400/70 bg-cyan-950/60 text-cyan-200',
     },
     {
@@ -10242,6 +10296,7 @@ export default function App() {
             onExchangeShard={handleExchangeShard}
             onChangeSkillSlot={handleChangeSkillSlot}
             onEnhanceSkill={handleEnhanceSkill}
+            onLearnSkillBook={handleLearnSkillBook}
             onSaveEquipmentPreset={handleSaveEquipmentPreset}
             onApplyEquipmentPreset={handleApplyEquipmentPreset}
             onUpdateAutoSellSettings={handleUpdateAutoSellSettings}
@@ -11398,33 +11453,50 @@ export default function App() {
                       }}
                       className="flex flex-nowrap items-stretch justify-start sm:justify-center gap-1.5 bg-slate-950/95 border border-slate-700/90 p-1.5 rounded-xl shadow-2xl overflow-x-auto no-scrollbar max-w-full"
                     >
-                      {/* 0-Cooldown Normal Attack Button */}
-                      <button
-                        type="button"
-                        tabIndex={-1}
-                        data-testid="normal-attack-button"
-                        onClick={(e) => {
-                          e.currentTarget.blur();
-                          handleNormalAttack();
-                        }}
-                        className="w-[72px] sm:w-[96px] h-[56px] sm:h-[64px] shrink-0 rounded-lg border-2 border-emerald-400/80 bg-emerald-950/70 hover:bg-emerald-900/75 active:scale-95 flex flex-col justify-between p-1.5 transition cursor-pointer text-left"
-                      >
-                        <div className="flex justify-between items-center w-full gap-1">
-                          <span className="text-[9px] bg-emerald-400 text-slate-950 px-1 rounded font-extrabold whitespace-nowrap">
-                            {controlPrefs.pc.leftClickAttack ? 'Click/' : ''}
-                            {formatKeyCodeLabel(controlPrefs.pc.keyBindings.attack)}
-                          </span>
-                          <span className="text-[9px] font-mono-num font-extrabold text-emerald-300 whitespace-nowrap">
-                            {normalAttackEff.level > 1 ? `Lv.${normalAttackEff.level}` : 'CT 0s'}
-                          </span>
-                        </div>
-                        <div className="text-[11px] sm:text-xs font-extrabold text-white whitespace-nowrap truncate">
-                          通常攻撃
-                        </div>
-                        <div className="text-[9px] text-emerald-200 whitespace-nowrap truncate">
-                          MP0 · 連打始動
-                        </div>
-                      </button>
+                      {/* 0.5s Cooldown Normal Attack Button */}
+                      {(() => {
+                        const normalCd = skillCooldowns.normal || 0;
+                        const normalOnCd = normalCd > 0;
+                        return (
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            data-testid="normal-attack-button"
+                            onClick={(e) => {
+                              e.currentTarget.blur();
+                              handleNormalAttack();
+                            }}
+                            className={`relative w-[72px] sm:w-[96px] h-[56px] sm:h-[64px] shrink-0 rounded-lg border-2 flex flex-col justify-between p-1.5 transition cursor-pointer text-left overflow-hidden ${
+                              normalOnCd
+                                ? 'border-slate-700 bg-slate-950 opacity-80'
+                                : 'border-emerald-400/80 bg-emerald-950/70 hover:bg-emerald-900/75 active:scale-95'
+                            }`}
+                          >
+                            {normalOnCd && (
+                              <div className="absolute inset-0 bg-slate-950/75 flex items-center justify-center z-10">
+                                <span className="font-mono-num text-xs font-extrabold text-emerald-300">
+                                  {normalCd.toFixed(1)}s
+                                </span>
+                              </div>
+                            )}
+                            <div className="flex justify-between items-center w-full gap-1">
+                              <span className="text-[9px] bg-emerald-400 text-slate-950 px-1 rounded font-extrabold whitespace-nowrap">
+                                {controlPrefs.pc.leftClickAttack ? 'Click/' : ''}
+                                {formatKeyCodeLabel(controlPrefs.pc.keyBindings.attack)}
+                              </span>
+                              <span className="text-[9px] font-mono-num font-extrabold text-emerald-300 whitespace-nowrap">
+                                {normalAttackEff.level > 1 ? `Lv.${normalAttackEff.level}` : 'CT 0.5s'}
+                              </span>
+                            </div>
+                            <div className="text-[11px] sm:text-xs font-extrabold text-white whitespace-nowrap truncate">
+                              通常攻撃
+                            </div>
+                            <div className="text-[9px] text-emerald-200 whitespace-nowrap truncate">
+                              MP0 · CT 0.5秒
+                            </div>
+                          </button>
+                        );
+                      })()}
 
                       {/* 4 Equipped Skills with Level & Cooldown Timer Overlays */}
                       {equippedSkills.map((s, skillIdx) => {
