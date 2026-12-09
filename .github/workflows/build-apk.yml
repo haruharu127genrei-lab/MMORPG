@@ -41,7 +41,7 @@ jobs:
 
       - name: Install dependencies and build web bundle
         run: |
-          npm ci || npm install --no-audit --no-fund
+          npm ci --legacy-peer-deps || (rm -f package-lock.json && npm install --no-audit --no-fund --legacy-peer-deps)
           npm run build
 
       - name: Configure Capacitor & generate Android project
@@ -57,10 +57,10 @@ jobs:
             }
             fs.writeFileSync("capacitor.config.json", JSON.stringify(cfg, null, 2) + "\n");
           '
-          npm install --no-save --legacy-peer-deps @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+          npm install --no-save --no-audit --no-fund --legacy-peer-deps @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
           rm -rf android
-          npx cap add android
-          npx cap sync android
+          ./node_modules/.bin/cap add android
+          ./node_modules/.bin/cap sync android
 
       - name: Configure Android manifest, version, and launcher icons
         env:
